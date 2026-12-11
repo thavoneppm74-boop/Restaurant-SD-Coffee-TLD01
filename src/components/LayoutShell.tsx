@@ -272,6 +272,9 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                   key={item.key}
                   type="button"
                   onClick={() => {
+                    if (item.key === 'pos') {
+                      window.dispatchEvent(new CustomEvent('pos:reset-to-dine-in'));
+                    }
                     setActiveView(item.key);
                     if (isCompactDeviceViewport()) {
                       setNavCollapsed(true);

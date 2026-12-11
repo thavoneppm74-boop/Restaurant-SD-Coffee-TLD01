@@ -58,7 +58,10 @@ import type {
   Category,
   CurrencyCode,
   Customer,
+  CustomerDisplayState,
   DiningTable,
+  DisplayScreenMode,
+  DisplayStationParam,
   Employee,
   Expense,
   GoodsReceipt,
@@ -159,6 +162,8 @@ const OFFLINE_QUEUE_KEY = 'sabaibistro_offline_pos_queue_v1';
 const SEEDED_FLAG_KEY = 'sabaibistro_seeded_v2';
 const SOUND_MUTE_NEW_KEY = 'sabaibistro_mute_new_order_v1';
 const SOUND_MUTE_READY_KEY = 'sabaibistro_mute_ready_order_v1';
+export const CUSTOMER_DISPLAY_CHANNEL_NAME = 'tld_customer_display_v1';
+export const CUSTOMER_DISPLAY_STORAGE_PREFIX = 'tld_customer_display_state_';
 
 function tsToMs(val: unknown): number {
   if (!val) return Date.now();
@@ -360,6 +365,10 @@ interface CafeContextValue {
   setDisplayCurrency: (c: CurrencyCode) => void;
   appSurface: AppSurface;
   setAppSurface: (s: AppSurface) => void;
+  displayMode: DisplayScreenMode;
+  setDisplayMode: (m: DisplayScreenMode) => void;
+  displayStation: DisplayStationParam;
+  displayBranchId: string;
   activeView: ModuleKey;
   setActiveView: (v: ModuleKey) => void;
   posRequestedTableId: string | null;
@@ -698,6 +707,7 @@ interface CafeContextValue {
     },
   ) => Promise<void>;
 
+  publishCustomerDisplay: (payload: Omit<CustomerDisplayState, 'updatedAtMs' | 'updatedByUid'>) => void;
   toggleUatItem: (itemId: string) => Promise<void>;
   resetUatChecklist: () => Promise<void>;
   exportFullBackup: () => Record<string, unknown>;
@@ -739,9 +749,34 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [lang]);
 
+  const [displayMode, setDisplayMode] = useState<DisplayScreenMode>(() => {
+    if (typeof window !== 'undefined') {
+      const d = new URLSearchParams(window.location.search).get('display');
+      if (d === 'customer' || d === 'kds' || d === 'tables') return d;
+    }
+    return 'none';
+  });
+  const [displayStation] = useState<DisplayStationParam>(() => {
+    if (typeof window !== 'undefined') {
+      const st = new URLSearchParams(window.location.search).get('station');
+      if (st === 'kitchen' || st === 'bar' || st === 'dessert' || st === 'bar_dessert' || st === 'all') {
+        return st;
+      }
+    }
+    return 'all';
+  });
+  const [displayBranchId] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const br = new URLSearchParams(window.location.search).get('branch');
+      return isValidFirestoreId(br, 64);
+    }
+    return '';
+  });
+
   const [appSurface, setAppSurfaceState] = useState<AppSurface>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
+      if (params.get('display') === 'kds') return 'staff';
       if (params.get('order') === '1') return 'online_store';
       if (params.get('mode') === 'staff') return 'staff';
     }
@@ -749,7 +784,14 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
   });
   const [activeView, setActiveView] = useState<ModuleKey>('pos');
   const [posRequestedTableId, setPosRequestedTableId] = useState<string | null>(null);
-  const [selectedBranchId, setSelectedBranchId] = useState<string>('all');
+  const [selectedBranchId, setSelectedBranchId] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const br = new URLSearchParams(window.location.search).get('branch');
+      const clean = isValidFirestoreId(br, 64);
+      if (clean && clean !== 'all') return clean;
+    }
+    return 'all';
+  });
 
   const openTableInPos = useCallback((tableId: string) => {
     setPosRequestedTableId(tableId);
@@ -8167,6 +8209,114 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [lang, showToast]);
 
+  const lastCustomerDisplaySigRef = useRef<string>('');
+  const customerDisplayTimerRef = useRef<number | null>(null);
+
+  const publishCustomerDisplay = useCallback(
+    (rawPayload: Omit<CustomerDisplayState, 'updatedAtMs' | 'updatedByUid'>) => {
+      const cleanBranchId = sanitizeBranchDocId(rawPayload.branchId);
+      if (!cleanBranchId) return;
+
+      const cleanItems = (rawPayload.items || []).slice(0, 120).map((it) => ({
+        name: String(it.name || '').slice(0, 100),
+        nameLo: String(it.nameLo || it.name || '').slice(0, 100),
+        qty: Math.max(0, Number(it.qty) || 0),
+        unitPrice: Math.max(0, Number(it.unitPrice) || 0),
+        modifierDelta: Math.max(0, Number(it.modifierDelta) || 0),
+        modifiersText: String(it.modifiersText || '').slice(0, 160),
+        voided: Boolean(it.voided),
+      }));
+
+      const normalized: CustomerDisplayState = {
+        branchId: cleanBranchId,
+        branchName: String(rawPayload.branchName || 'Restaurant and SD Coffee TLD').trim().slice(0, 120) || 'Restaurant and SD Coffee TLD',
+        branchNameLo: String(rawPayload.branchNameLo || rawPayload.branchName || 'Restaurant and SD Coffee TLD').trim().slice(0, 120) || 'Restaurant and SD Coffee TLD',
+        orderNumber: String(rawPayload.orderNumber || '').trim().slice(0, 40),
+        orderType: rawPayload.orderType,
+        tableName: String(rawPayload.tableName || '').trim().slice(0, 60),
+        currency: rawPayload.currency,
+        exchangeRatesSnapshot: rawPayload.exchangeRatesSnapshot || settings.exchangeRates,
+        status: rawPayload.status,
+        paymentMethod: rawPayload.paymentMethod || '',
+        items: cleanItems,
+        subtotal: Math.max(0, Number(rawPayload.subtotal) || 0),
+        discountAmount: Math.max(0, Number(rawPayload.discountAmount) || 0),
+        serviceChargeAmount: Math.max(0, Number(rawPayload.serviceChargeAmount) || 0),
+        taxAmount: Math.max(0, Number(rawPayload.taxAmount) || 0),
+        netTotal: Math.max(0, Number(rawPayload.netTotal) || 0),
+        paidAmount: Math.max(0, Number(rawPayload.paidAmount) || 0),
+        dueAmount: Math.max(0, Number(rawPayload.dueAmount) || 0),
+        changeAmount: Math.max(0, Number(rawPayload.changeAmount) || 0),
+        updatedAtMs: Date.now(),
+        updatedByUid: auth.currentUser?.uid || 'local',
+      };
+
+      const sig = JSON.stringify({
+        ...normalized,
+        updatedAtMs: 0,
+        updatedByUid: '',
+      });
+      if (sig === lastCustomerDisplaySigRef.current) return;
+      lastCustomerDisplaySigRef.current = sig;
+
+      // 1) Zero-latency dual-monitor sync via BroadcastChannel & localStorage
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(`${CUSTOMER_DISPLAY_STORAGE_PREFIX}${cleanBranchId}`, JSON.stringify(normalized));
+        } catch {
+          // ignore localStorage quota issues
+        }
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            const ch = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL_NAME);
+            ch.postMessage({ type: 'customer_display_update', payload: normalized });
+            ch.close();
+          }
+        } catch {
+          // ignore BroadcastChannel unsupported
+        }
+      }
+
+      // 2) Cross-device tablet/screen sync via Firestore (debounced to preserve quota)
+      if (!auth.currentUser) return;
+      const uid = auth.currentUser.uid;
+      if (customerDisplayTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(customerDisplayTimerRef.current);
+      }
+      if (typeof window !== 'undefined') {
+        customerDisplayTimerRef.current = window.setTimeout(() => {
+          void setDoc(doc(db, 'customerDisplays', cleanBranchId), {
+            branchId: normalized.branchId,
+            branchName: normalized.branchName,
+            branchNameLo: normalized.branchNameLo,
+            orderNumber: normalized.orderNumber,
+            orderType: normalized.orderType,
+            tableName: normalized.tableName,
+            currency: normalized.currency,
+            exchangeRatesSnapshot: normalized.exchangeRatesSnapshot,
+            status: normalized.status,
+            paymentMethod: normalized.paymentMethod,
+            items: normalized.items,
+            subtotal: normalized.subtotal,
+            discountAmount: normalized.discountAmount,
+            serviceChargeAmount: normalized.serviceChargeAmount,
+            taxAmount: normalized.taxAmount,
+            netTotal: normalized.netTotal,
+            paidAmount: normalized.paidAmount,
+            dueAmount: normalized.dueAmount,
+            changeAmount: normalized.changeAmount,
+            updatedAtMs: normalized.updatedAtMs,
+            updatedByUid: uid,
+            updatedAt: serverTimestamp(),
+          }).catch((err) => {
+            console.warn('Customer display Firestore sync skipped:', err);
+          });
+        }, 280);
+      }
+    },
+    [settings.exchangeRates],
+  );
+
   // UAT Checklist & Backup/Restore
   const toggleUatItem = useCallback(
     async (itemId: string) => {
@@ -8293,6 +8443,10 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     setDisplayCurrency,
     appSurface,
     setAppSurface,
+    displayMode,
+    setDisplayMode,
+    displayStation,
+    displayBranchId,
     activeView,
     setActiveView,
     posRequestedTableId,
@@ -8456,6 +8610,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     saveAndPayPayroll,
     updatePayroll,
 
+    publishCustomerDisplay,
     toggleUatItem,
     resetUatChecklist,
     exportFullBackup,

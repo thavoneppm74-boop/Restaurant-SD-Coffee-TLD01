@@ -15,7 +15,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
+        includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg', 'pwa-256x256.png'],
         manifest: {
           id: '/',
           name: 'Restaurant and SD Coffee TLD',
@@ -30,6 +30,12 @@ export default defineConfig(() => {
             {
               src: '/pwa-192x192.png',
               sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-256x256.png',
+              sizes: '256x256',
               type: 'image/png',
               purpose: 'any',
             },

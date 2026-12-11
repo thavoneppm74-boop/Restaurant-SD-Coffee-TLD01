@@ -205,7 +205,7 @@ function resolveZoneSortKey(zone: string, representativeCode?: string): string {
   return `3_${z}`;
 }
 
-export function sortTablesByZoneAndNumber(list: DiningTable[]): DiningTable[] {
+export function sortTablesByZoneAndNumber<T extends { zone: string; code: string; name: string }>(list: T[]): T[] {
   const minCodeByZone = new Map<string, string>();
   for (const tbl of list) {
     const cur = minCodeByZone.get(tbl.zone);

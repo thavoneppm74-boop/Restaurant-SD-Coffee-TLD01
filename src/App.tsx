@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { AuthGate } from './components/AuthGate';
 import { ConfirmModal } from './components/ConfirmModal';
+import { CustomerDisplayView } from './components/CustomerDisplayView';
 import { DashboardView } from './components/DashboardView';
 import { EmployeesView } from './components/EmployeesView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -8,6 +9,7 @@ import { FinanceView } from './components/FinanceView';
 import { InventoryView } from './components/InventoryView';
 import { KdsView } from './components/KdsView';
 import { LayoutShell } from './components/LayoutShell';
+import { LiveTableBoardView } from './components/LiveTableBoardView';
 import { MembersView } from './components/MembersView';
 import { MenuView } from './components/MenuView';
 import { OnlineOrdersView } from './components/OnlineOrdersView';
@@ -24,7 +26,17 @@ import { NAV_ITEMS } from './constants/i18n';
 import { CafeProvider, useCafe } from './context/CafeContext';
 
 function AppContent() {
-  const { accessStatus, activeView, appSurface, can, setActiveView, lang, settings } = useCafe();
+  const {
+    accessStatus,
+    activeView,
+    appSurface,
+    displayMode,
+    displayStation,
+    can,
+    setActiveView,
+    lang,
+    settings,
+  } = useCafe();
 
   useEffect(() => {
     const title = (lang === 'lo' ? settings.businessNameLo || settings.businessName : settings.businessName) || 'Restaurant and SD Coffee TLD';
@@ -32,13 +44,45 @@ function AppContent() {
   }, [lang, settings.businessName, settings.businessNameLo]);
 
   useEffect(() => {
-    if (accessStatus === 'ready' && !can(activeView, 'view')) {
+    if (displayMode === 'none' && accessStatus === 'ready' && !can(activeView, 'view')) {
       const firstPermitted = NAV_ITEMS.find((item) => can(item.key, 'view'));
       if (firstPermitted) {
         setActiveView(firstPermitted.key);
       }
     }
-  }, [accessStatus, activeView, can, setActiveView]);
+  }, [accessStatus, activeView, can, displayMode, setActiveView]);
+
+  if (displayMode === 'customer') {
+    return <CustomerDisplayView />;
+  }
+
+  if (displayMode === 'tables') {
+    return <LiveTableBoardView />;
+  }
+
+  if (displayMode === 'kds') {
+    if (accessStatus !== 'ready') {
+      return <AuthGate />;
+    }
+    if (!can('kds', 'view')) {
+      return (
+        <div className="min-h-screen bg-[#FAF7F2] flex items-center justify-center p-6">
+          <div className="surface-card rounded-2xl p-8 text-center text-sm text-[#526056] max-w-md">
+            {lang === 'lo'
+              ? 'ບັນຊີຂອງທ່ານຍັງບໍ່ມີສິດເຂົ້າເຖິງໜ້າຈໍຄົວ/ບາ (KDS). ກະລຸນາຕິດຕໍ່ເຈົ້າຂອງຮ້ານ.'
+              : 'Your account does not have view access to the Kitchen/Bar Display (KDS).'}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <>
+        <KdsView initialStation={displayStation} standalone />
+        <ConfirmModal />
+        <PrintModal />
+      </>
+    );
+  }
 
   if (appSurface === 'online_store') {
     return <PublicOrderingView />;

@@ -751,12 +751,12 @@ export function SettingsView() {
               </div>
               <div>
                 <div className="text-xs font-bold text-[#1A241E]">
-                  {lang === 'lo' ? 'ແຊລິ້ງຮ້ານ / QR ມືຖື & ຕິດຕັ້ງແອັບລົງ Windows' : 'Share Link / Mobile QR & Install Windows App'}
+                  {lang === 'lo' ? 'ແຊລິ້ງຮ້ານ, QR ຕໍ່ຫຼາຍໜ້າຈໍ & ຕິດຕັ້ງລົງ Windows' : 'Share Links, Multi-Screen QR & Install Windows App'}
                 </div>
                 <p className="text-[11px] text-[#526056] mt-0.5">
                   {lang === 'lo'
-                    ? 'ສ້າງ QR ໃຫ້ລູກຄ້າສະແກນສັ່ງອາຫານ-ຈອງໂຕະ ຫຼື ຕິດຕັ້ງໂປຣແກຣມ POS ລົງໜ້າຈໍ Windows.'
-                    : 'Generate customer QR links for ordering & booking, or install the standalone Windows desktop app.'}
+                    ? 'ສ້າງ QR ລູກຄ້າສັ່ງອອນລາຍ, ຕໍ່ຈໍລູກຄ້າເບິ່ງບິນ, ຈໍຄົວ, ຈໍບາ & ຂອງຫວານ, ຈໍໂຊໂຕະຫວ່າງ ຫຼື ຕິດຕັ້ງໂປຣແກຣມ POS ລົງ Windows.'
+                    : 'Generate QR codes & links for Online Ordering, Customer Bill Screen, Kitchen, Bar & Dessert, Live Tables TV, or install Windows app.'}
                 </p>
               </div>
             </div>
@@ -767,7 +767,7 @@ export function SettingsView() {
                 className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#C7DFCE] bg-white text-xs font-semibold text-[#14532D] hover:bg-[#EAF7EE] cursor-pointer shadow-xs"
               >
                 <QrCode className="w-4 h-4 shrink-0" />
-                <span>{lang === 'lo' ? 'ແຊລິ້ງ / QR ມືຖື' : 'Share Link / Mobile QR'}</span>
+                <span>{lang === 'lo' ? 'ແຊລິ້ງ / QR ມືຖື & ຕໍ່ໜ້າຈໍແຍກ' : 'Share Links / QR & Multi-Screen'}</span>
               </button>
               <PWAInstallButton
                 variant="sidebar"

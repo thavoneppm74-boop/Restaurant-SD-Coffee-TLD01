@@ -673,3 +673,41 @@ export interface AuditLog {
   details: string;
   createdAtMs: number;
 }
+
+export type DisplayScreenMode = 'none' | 'customer' | 'kds' | 'tables';
+export type DisplayStationParam = 'all' | 'kitchen' | 'bar' | 'dessert' | 'bar_dessert';
+
+export interface CustomerDisplayLineItem {
+  name: string;
+  nameLo: string;
+  qty: number;
+  unitPrice: number;
+  modifierDelta: number;
+  modifiersText: string;
+  voided: boolean;
+}
+
+export interface CustomerDisplayState {
+  branchId: string;
+  branchName: string;
+  branchNameLo: string;
+  orderNumber: string;
+  orderType: 'dine_in' | 'takeaway' | 'delivery';
+  tableName: string;
+  currency: CurrencyCode;
+  exchangeRatesSnapshot: ExchangeRates;
+  status: 'idle' | 'active' | 'paying' | 'paid';
+  paymentMethod: '' | 'cash' | 'bank_transfer' | 'qr';
+  items: CustomerDisplayLineItem[];
+  subtotal: number;
+  discountAmount: number;
+  serviceChargeAmount: number;
+  taxAmount: number;
+  netTotal: number;
+  paidAmount: number;
+  dueAmount: number;
+  changeAmount: number;
+  updatedAtMs: number;
+  updatedByUid: string;
+}
+

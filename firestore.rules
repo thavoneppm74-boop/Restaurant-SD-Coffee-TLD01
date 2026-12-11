@@ -523,6 +523,43 @@ service cloud.firestore {
         && d.updatedAt is timestamp;
     }
 
+    function isValidCustomerDisplay(d) {
+      return d.keys().hasAll([
+          'branchId', 'branchName', 'branchNameLo', 'orderNumber', 'orderType', 'tableName',
+          'currency', 'status', 'items', 'subtotal', 'discountAmount', 'serviceChargeAmount',
+          'taxAmount', 'netTotal', 'paidAmount', 'dueAmount', 'changeAmount', 'updatedAtMs',
+          'updatedByUid', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'branchId', 'branchName', 'branchNameLo', 'orderNumber', 'orderType', 'tableName',
+          'currency', 'exchangeRatesSnapshot', 'status', 'paymentMethod', 'items', 'subtotal',
+          'discountAmount', 'serviceChargeAmount', 'taxAmount', 'netTotal', 'paidAmount',
+          'dueAmount', 'changeAmount', 'updatedAtMs', 'updatedByUid', 'updatedAt'
+        ])
+        && isValidId(d.branchId) && d.branchId.size() <= 64
+        && nonEmptyStr(d.branchName, 120)
+        && nonEmptyStr(d.branchNameLo, 120)
+        && str(d.orderNumber, 40)
+        && d.orderType in ['dine_in', 'takeaway', 'delivery']
+        && str(d.tableName, 60)
+        && d.currency in ['LAK', 'THB', 'USD']
+        && (!('exchangeRatesSnapshot' in d) || d.exchangeRatesSnapshot is map)
+        && d.status in ['idle', 'active', 'paying', 'paid']
+        && (!('paymentMethod' in d) || d.paymentMethod in ['', 'cash', 'bank_transfer', 'qr'])
+        && boundedList(d.items, 120) && (d.items.size() == 0 || d.items[0] is map)
+        && nonNeg(d.subtotal)
+        && nonNeg(d.discountAmount)
+        && nonNeg(d.serviceChargeAmount)
+        && nonNeg(d.taxAmount)
+        && nonNeg(d.netTotal)
+        && nonNeg(d.paidAmount)
+        && nonNeg(d.dueAmount)
+        && nonNeg(d.changeAmount)
+        && nonNeg(d.updatedAtMs)
+        && isValidId(d.updatedByUid)
+        && d.updatedAt is timestamp;
+    }
+
     function isValidPayment(d) {
       return d.keys().hasAll(['branchId', 'orderId', 'orderNumber', 'accountId', 'method', 'currency', 'amount', 'exchangeRate', 'baseAmount', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
         && d.keys().hasOnly(['branchId', 'orderId', 'orderNumber', 'accountId', 'method', 'currency', 'amount', 'exchangeRate', 'baseAmount', 'cashTendered', 'changeAmount', 'reference', 'status', 'verifiedByUid', 'createdByUid', 'createdAt', 'updatedAt'])
@@ -1075,6 +1112,25 @@ service cloud.firestore {
         ((hasPerm('kds', 'edit') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
       allow delete: if isValidId(ticketId) && isOwner();
+    }
+
+    // Non-PII live customer-facing POS bill mirror per branch (second monitor / tablet display)
+    match /customerDisplays/{branchId} {
+      allow get: if isValidId(branchId);
+      allow list: if false;
+      allow create: if isValidId(branchId)
+        && (isOwner() || (isActiveStaff() && (hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit')) && canAccessBranch(branchId)))
+        && isValidCustomerDisplay(incoming())
+        && incoming().branchId == branchId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(branchId)
+        && (isOwner() || (isActiveStaff() && (hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit')) && canAccessBranch(branchId)))
+        && isValidCustomerDisplay(incoming())
+        && incoming().branchId == branchId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(branchId) && isOwner();
     }
 
     match /payments/{paymentId} {

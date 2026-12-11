@@ -10,6 +10,7 @@ import {
   List,
   Lock,
   Minus,
+  Monitor,
   Pencil,
   Phone,
   Plus,
@@ -374,7 +375,18 @@ export function TablesView() {
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <a
+            href={`/?display=tables&branch=${encodeURIComponent(effectiveBranchId)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={lang === 'lo' ? 'ເປີດໜ້າຈໍໂຊໂຕະຫວ່າງໃນຮ້ານສຳລັບທີວີ/ແທັບເລັດ' : 'Open In-Store Live Table Availability TV Display'}
+            className="h-9 px-3 rounded-xl border border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] text-xs font-semibold hover:bg-[#EAF7EE] inline-flex items-center gap-1.5"
+          >
+            <Monitor className="w-3.5 h-3.5" />
+            <span>{lang === 'lo' ? 'ຈໍໂຊໂຕະ (TV)' : 'Table TV Board'}</span>
+          </a>
+
           <div className="flex items-center bg-[#FAF7F2] border border-[#E5DFD3] rounded-lg p-1">
             <button
               type="button"

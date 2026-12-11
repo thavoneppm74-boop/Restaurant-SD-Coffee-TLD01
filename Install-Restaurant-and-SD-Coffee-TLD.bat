@@ -247,6 +247,8 @@ if not "%PS_ERR%"=="0" (
   >> "!FALLBACK_DESKTOP!\Restaurant and SD Coffee TLD.url" echo IconIndex=0
 )
 
+where ie4uinit.exe >nul 2>&1 && ie4uinit.exe -show >nul 2>&1
+
 echo.
 echo ============================================================
 echo   COMPLETE!

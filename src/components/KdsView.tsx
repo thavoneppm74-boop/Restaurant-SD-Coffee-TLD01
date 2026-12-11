@@ -10,6 +10,10 @@ import {
   ChevronUp,
   Clock,
   Coffee,
+  ExternalLink,
+  Globe,
+  Maximize2,
+  Minimize2,
   Printer,
   Send,
   Sparkles,
@@ -19,7 +23,7 @@ import {
 } from 'lucide-react';
 import { labelStation, labelTableName } from '../constants/i18n';
 import { useCafe } from '../context/CafeContext';
-import type { KitchenStation } from '../types/cafe';
+import type { DisplayStationParam, KitchenStation } from '../types/cafe';
 import { playOrderReadySound } from '../utils/soundAlerts';
 import {
   formatDateDMY,
@@ -27,12 +31,24 @@ import {
   getTicketTimingInfo,
   parseReservationDateTimeMs,
 } from '../utils/cafeMath';
+import { BrandLogo } from './BrandLogo';
 
-export function KdsView() {
+export function KdsView({
+  initialStation = 'all',
+  standalone = false,
+}: {
+  initialStation?: DisplayStationParam;
+  standalone?: boolean;
+} = {}) {
   const {
     lang,
+    setLang,
     can,
+    branches,
+    settings,
     selectedBranchId,
+    setSelectedBranchId,
+    effectiveBranchId,
     kitchenTickets,
     tableReservations,
     products,
@@ -45,16 +61,45 @@ export function KdsView() {
     setPrintModal,
     setActiveView,
   } = useCafe();
-  const [stationFilter, setStationFilter] = useState<'all' | KitchenStation>('all');
+  const [stationFilter, setStationFilter] = useState<DisplayStationParam>(initialStation);
   const [showCompleted, setShowCompleted] = useState(false);
   const [showFutureHolds, setShowFutureHolds] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const autoFiredResIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    setStationFilter(initialStation);
+  }, [initialStation]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 15000);
     return () => window.clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // ignore fullscreen restriction
+    }
+  };
+
+  const matchesStationFilter = (st: KitchenStation, filter: DisplayStationParam) => {
+    if (filter === 'all') return true;
+    if (filter === 'bar_dessert') return st === 'bar' || st === 'dessert';
+    return st === filter;
+  };
 
   const scopedTickets = useMemo(() => {
     return kitchenTickets
@@ -64,7 +109,7 @@ export function KdsView() {
 
   const tickets = useMemo(() => {
     return scopedTickets
-      .filter((t) => stationFilter === 'all' || t.station === stationFilter)
+      .filter((t) => matchesStationFilter(t.station, stationFilter))
       .sort((a, b) => a.createdAtMs - b.createdAtMs);
   }, [scopedTickets, stationFilter]);
 
@@ -76,9 +121,7 @@ export function KdsView() {
       .filter((r) => selectedBranchId === 'all' || r.branchId === selectedBranchId)
       .filter((r) => (r.status === 'pending' || r.status === 'confirmed') && (r.preOrderItems?.length || 0) > 0)
       .filter((r) => !(r.linkedOrderId && ticketOrderIds.has(r.linkedOrderId)))
-      .filter((r) =>
-        stationFilter === 'all' ? true : (r.preOrderItems || []).some((it) => it.station === stationFilter),
-      )
+      .filter((r) => (r.preOrderItems || []).some((it) => matchesStationFilter(it.station, stationFilter)))
       .map((r) => {
         const schedMs = parseReservationDateTimeMs(r.date, r.time);
         const minsUntil = schedMs && schedMs > 0 ? Math.round((schedMs - nowMs) / 60000) : null;
@@ -116,11 +159,12 @@ export function KdsView() {
 
   const stationSummaries = useMemo(() => {
     const result: Record<
-      'all' | KitchenStation,
+      DisplayStationParam,
       { ticketCount: number; totalQty: number; byItem: { label: string; qty: number }[] }
     > = {
       all: { ticketCount: 0, totalQty: 0, byItem: [] },
       kitchen: { ticketCount: 0, totalQty: 0, byItem: [] },
+      bar_dessert: { ticketCount: 0, totalQty: 0, byItem: [] },
       bar: { ticketCount: 0, totalQty: 0, byItem: [] },
       dessert: { ticketCount: 0, totalQty: 0, byItem: [] },
     };
@@ -137,6 +181,10 @@ export function KdsView() {
       result.all.totalQty += ticketQty;
       result[t.station].ticketCount += 1;
       result[t.station].totalQty += ticketQty;
+      if (t.station === 'bar' || t.station === 'dessert') {
+        result.bar_dessert.ticketCount += 1;
+        result.bar_dessert.totalQty += ticketQty;
+      }
 
       const map = itemMaps[t.station];
       for (const it of t.items) {
@@ -157,13 +205,15 @@ export function KdsView() {
   const overdueActiveCount = useMemo(() => {
     return kitchenTickets
       .filter((t) => selectedBranchId === 'all' || t.branchId === selectedBranchId)
+      .filter((t) => matchesStationFilter(t.station, stationFilter))
       .filter((t) => t.status !== 'ready' && t.status !== 'cancelled')
       .filter((t) => getTicketTimingInfo(t, products, nowMs).isOverdue).length;
-  }, [kitchenTickets, nowMs, products, selectedBranchId]);
+  }, [kitchenTickets, nowMs, products, selectedBranchId, stationFilter]);
 
   const oneHourPrepAlerts = useMemo(() => {
     const ticketAlerts = kitchenTickets
       .filter((t) => selectedBranchId === 'all' || t.branchId === selectedBranchId)
+      .filter((t) => matchesStationFilter(t.station, stationFilter))
       .filter((t) => t.status === 'pending')
       .map((t) => ({ ticket: t, info: getTicketTimingInfo(t, products, nowMs) }))
       .filter((x) => x.info.isWithinOneHourAlert);
@@ -173,27 +223,84 @@ export function KdsView() {
       pendingResAlerts: dueReservationPreOrders,
       total: ticketAlerts.length + dueReservationPreOrders.length,
     };
-  }, [dueReservationPreOrders, kitchenTickets, nowMs, products, selectedBranchId]);
+  }, [dueReservationPreOrders, kitchenTickets, nowMs, products, selectedBranchId, stationFilter]);
 
-  const stationLabel = (s: KitchenStation) => {
+  const stationLabel = (s: DisplayStationParam) => {
+    if (s === 'all') return lang === 'lo' ? 'ທຸກສະຖານີ' : 'All Stations';
     if (s === 'kitchen') return lang === 'lo' ? 'ຄົວອາຫານ' : 'Hot Kitchen';
+    if (s === 'bar_dessert') return lang === 'lo' ? 'ບາ & ຂອງຫວານ' : 'Bar & Dessert';
     if (s === 'bar') return lang === 'lo' ? 'ບາກາເຟ ແລະ ເຄື່ອງດື່ມ' : 'Coffee & Bar';
     return lang === 'lo' ? 'ຂອງຫວານ ແລະ ເບເກີຣີ' : 'Desserts & Bakery';
   };
 
   const visibleSummaryStations: KitchenStation[] =
-    stationFilter === 'all' ? ['kitchen', 'bar', 'dessert'] : [stationFilter];
+    stationFilter === 'all'
+      ? ['kitchen', 'bar', 'dessert']
+      : stationFilter === 'bar_dessert'
+        ? ['bar', 'dessert']
+        : [stationFilter];
 
   const handleCompleteTicket = async (ticket: (typeof tickets)[number]) => {
     await updateKitchenTicketStatus(ticket, 'ready');
     const remainingActive = tickets.filter((kt) => kt.id !== ticket.id);
-    if (remainingActive.length === 0 && can('pos', 'view')) {
+    if (!standalone && remainingActive.length === 0 && can('pos', 'view')) {
       setActiveView('pos');
     }
   };
 
+  const branchQuery = effectiveBranchId ? `&branch=${encodeURIComponent(effectiveBranchId)}` : '';
+  const storeName = (lang === 'lo' ? settings.businessNameLo || settings.businessName : settings.businessName) || 'Restaurant and SD Coffee TLD';
+
   return (
-    <div className="space-y-5">
+    <div className={standalone ? 'min-h-screen bg-[#FAF7F2] p-4 sm:p-5 space-y-4' : 'space-y-5'}>
+      {standalone && (
+        <header className="px-4 py-3 rounded-2xl bg-gradient-to-r from-[#14532D] to-[#1D6A3B] text-white flex flex-wrap items-center justify-between gap-3 shadow-md">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+              <BrandLogo className="w-6 h-6" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm sm:text-base font-bold truncate">{storeName}</div>
+              <div className="text-[11px] text-emerald-100 truncate">
+                {lang === 'lo' ? `ໜ້າຈໍສະຖານີ: ${stationLabel(stationFilter)}` : `Station Monitor: ${stationLabel(stationFilter)}`}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {branches.length > 1 && (
+              <select
+                value={selectedBranchId}
+                onChange={(e) => setSelectedBranchId(e.target.value)}
+                className="h-8 px-2.5 rounded-lg bg-white/15 border border-white/25 text-white text-xs font-semibold [&>option]:text-[#1A241E]"
+              >
+                <option value="all">{lang === 'lo' ? 'ທຸກສາຂາ' : 'All Branches'}</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {lang === 'lo' ? b.nameLo : b.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => setLang(lang === 'lo' ? 'en' : 'lo')}
+              className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>{lang === 'lo' ? 'EN' : 'ລາວ'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span>{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ') : isFullscreen ? 'Exit' : 'Fullscreen'}</span>
+            </button>
+          </div>
+        </header>
+      )}
       {oneHourPrepAlerts.total > 0 && (
         <div className="bg-amber-50 border-2 border-amber-400 rounded-xl px-4 py-3 flex items-start gap-3 text-amber-950 shadow-xs">
           <Bell className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 animate-pulse" />
@@ -264,11 +371,11 @@ export function KdsView() {
       {/* Station Tabs with Top-Right Corner Item Quantity Badges */}
       <div className="surface-card rounded-2xl p-4 pt-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 flex-wrap">
-          {(['all', 'kitchen', 'bar', 'dessert'] as const).map((st) => {
+          {(['all', 'kitchen', 'bar_dessert', 'bar', 'dessert'] as const).map((st) => {
             const count = stationSummaries[st].totalQty;
             const active = stationFilter === st;
             const StIcon =
-              st === 'all' ? ChefHat : st === 'kitchen' ? Utensils : st === 'bar' ? Coffee : Sparkles;
+              st === 'all' ? ChefHat : st === 'kitchen' ? Utensils : st === 'dessert' ? Sparkles : Coffee;
             return (
               <button
                 key={st}
@@ -281,7 +388,7 @@ export function KdsView() {
                 }`}
               >
                 <StIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>{st === 'all' ? (lang === 'lo' ? 'ທຸກສະຖານີ' : 'All Stations') : stationLabel(st)}</span>
+                <span>{stationLabel(st)}</span>
                 <span
                   className={`min-w-[18px] h-[18px] px-1.5 rounded-full inline-flex items-center justify-center font-mono-num text-[10px] font-bold shrink-0 ${
                     active
@@ -299,6 +406,31 @@ export function KdsView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {!standalone && (
+            <>
+              <a
+                href={`/?display=kds&station=kitchen${branchQuery}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] text-xs font-semibold hover:bg-[#EAF7EE]"
+                title={lang === 'lo' ? 'ເປີດໜ້າຈໍຄົວແຍກສະເພາະ' : 'Open dedicated Kitchen display'}
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>{lang === 'lo' ? 'ຈໍຄົວແຍກ' : 'Kitchen Screen'}</span>
+              </a>
+              <a
+                href={`/?display=kds&station=bar_dessert${branchQuery}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] text-xs font-semibold hover:bg-[#EAF7EE]"
+                title={lang === 'lo' ? 'ເປີດໜ້າຈໍບາ & ຂອງຫວານແຍກ' : 'Open dedicated Bar & Dessert display'}
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>{lang === 'lo' ? 'ຈໍບາ & ຂອງຫວານ' : 'Bar & Dessert Screen'}</span>
+              </a>
+            </>
+          )}
+
           <button
             type="button"
             onClick={() => setSoundMuteNewOrder(!soundMuteNewOrder)}
@@ -363,7 +495,15 @@ export function KdsView() {
       </div>
 
       {/* Station Total Summary Boxes (Header Counter + Aggregated Item Quantities) */}
-      <div className={`grid ${visibleSummaryStations.length > 1 ? 'grid-cols-3' : 'grid-cols-1'} gap-3 xl:gap-4`}>
+      <div
+        className={`grid ${
+          visibleSummaryStations.length === 3
+            ? 'grid-cols-1 md:grid-cols-3'
+            : visibleSummaryStations.length === 2
+              ? 'grid-cols-1 md:grid-cols-2'
+              : 'grid-cols-1'
+        } gap-3 xl:gap-4`}
+      >
         {visibleSummaryStations.map((st) => {
           const sum = stationSummaries[st];
           const StIcon = st === 'kitchen' ? Utensils : st === 'bar' ? Coffee : Sparkles;
@@ -431,8 +571,8 @@ export function KdsView() {
           {showFutureHolds && (
             <div className="p-3 xl:p-4 grid grid-cols-3 gap-2.5 xl:gap-3 border-t border-[#E5DFD3]">
               {futureReservationHolds.map(({ res: r, minsUntil, leadMinutes }) => {
-                const filteredItems = (r.preOrderItems || []).filter(
-                  (it) => stationFilter === 'all' || it.station === stationFilter,
+                const filteredItems = (r.preOrderItems || []).filter((it) =>
+                  matchesStationFilter(it.station, stationFilter),
                 );
                 const preOrderQty = filteredItems.reduce((s, it) => s + (it.qty || 0), 0);
                 return (

@@ -22,6 +22,7 @@ import {
   Lock,
   MapPin,
   Minus,
+  Monitor,
   PauseCircle,
   Pencil,
   Percent,
@@ -171,6 +172,7 @@ export function PosView() {
     ensureDefaultBranchAccount,
     setAppSurface,
     setPrintModal,
+    publishCustomerDisplay,
     posRequestedTableId,
     setPosRequestedTableId,
     confirm,
@@ -187,7 +189,7 @@ export function PosView() {
   const [historyBillType, setHistoryBillType] = useState<'all' | 'dine_in' | 'takeaway' | 'delivery' | 'online' | 'reservation'>('all');
   const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'paid' | 'open' | 'reservation' | 'credit' | 'cancelled'>('all');
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
-  const [posMode, setPosMode] = useState<PosMode>('all');
+  const [posMode, setPosMode] = useState<PosMode>('dine_in');
   const [selectedTableId, setSelectedTableId] = useState<string>('');
   const [isBillVisible, setIsBillVisible] = useState<boolean>(false);
   const [orderCurrency, setOrderCurrency] = useState<CurrencyCode>(displayCurrency || settings.baseCurrency);
@@ -409,6 +411,98 @@ export function PosView() {
     if (!activeOrderId) return null;
     return orders.find((o) => o.id === activeOrderId) || null;
   }, [activeOrderId, orders]);
+
+  const paidDisplayHoldRef = useRef<number>(0);
+  const paidDisplayTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const branchObj = branches.find((b) => b.id === effectiveBranchId);
+    const branchName = branchObj?.name || 'Restaurant and SD Coffee TLD';
+    const branchNameLo = branchObj?.nameLo || branchName;
+
+    if (activeOrder) {
+      paidDisplayHoldRef.current = 0;
+      if (paidDisplayTimerRef.current !== null) {
+        window.clearTimeout(paidDisplayTimerRef.current);
+        paidDisplayTimerRef.current = null;
+      }
+      const totalDiscount = (Number(activeOrder.discountAmount) || 0) + (Number(activeOrder.promoDiscountAmount) || 0);
+      publishCustomerDisplay({
+        branchId: activeOrder.branchId || effectiveBranchId,
+        branchName,
+        branchNameLo,
+        orderNumber: activeOrder.orderNumber,
+        orderType: activeOrder.orderType,
+        tableName: activeOrder.tableName || '',
+        currency: activeOrder.currency,
+        exchangeRatesSnapshot: activeOrder.exchangeRatesSnapshot || settings.exchangeRates,
+        status: showPayModal ? 'paying' : 'active',
+        paymentMethod: showPayModal ? payMethod : '',
+        items: (activeOrder.items || []).map((it) => ({
+          name: it.name,
+          nameLo: it.nameLo || it.name,
+          qty: it.qty,
+          unitPrice: it.unitPrice,
+          modifierDelta: it.modifierDelta,
+          modifiersText: (it.modifiers || []).map((m) => m.optionName).join(', '),
+          voided: Boolean(it.voided),
+        })),
+        subtotal: activeOrder.subtotal,
+        discountAmount: totalDiscount,
+        serviceChargeAmount: activeOrder.serviceChargeAmount,
+        taxAmount: activeOrder.taxAmount,
+        netTotal: activeOrder.netTotal,
+        paidAmount: activeOrder.paidAmount,
+        dueAmount: activeOrder.dueAmount,
+        changeAmount: 0,
+      });
+      return;
+    }
+
+    if (Date.now() < paidDisplayHoldRef.current) {
+      return;
+    }
+
+    publishCustomerDisplay({
+      branchId: effectiveBranchId,
+      branchName,
+      branchNameLo,
+      orderNumber: '',
+      orderType: 'dine_in',
+      tableName: '',
+      currency: orderCurrency || settings.baseCurrency,
+      exchangeRatesSnapshot: settings.exchangeRates,
+      status: 'idle',
+      paymentMethod: '',
+      items: [],
+      subtotal: 0,
+      discountAmount: 0,
+      serviceChargeAmount: 0,
+      taxAmount: 0,
+      netTotal: 0,
+      paidAmount: 0,
+      dueAmount: 0,
+      changeAmount: 0,
+    });
+  }, [
+    activeOrder,
+    branches,
+    effectiveBranchId,
+    orderCurrency,
+    payMethod,
+    publishCustomerDisplay,
+    settings.baseCurrency,
+    settings.exchangeRates,
+    showPayModal,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (paidDisplayTimerRef.current !== null) {
+        window.clearTimeout(paidDisplayTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeOnlineOrder = useMemo(() => {
     if (!activeOrder) return undefined;
@@ -817,24 +911,38 @@ export function PosView() {
     setPosRequestedTableId(null);
   }, [branchOrders, posRequestedTableId, setPosRequestedTableId, tables]);
 
+  const resetPosToDefaultDineIn = () => {
+    setPosMode('dine_in');
+    setSelectedTableId('');
+    setActiveOrderId(null);
+    setDraftCustomerId('');
+    setDraftCustomerName('');
+    setDraftCustomerPhone('');
+    setDraftGuestCount(1);
+    setRedeemPointsInput('');
+    setDiscountInput('0');
+    setDiscountPinUnlocked(false);
+    setIsBillVisible(false);
+  };
+
+  useEffect(() => {
+    const onResetToDineIn = () => {
+      resetPosToDefaultDineIn();
+    };
+    window.addEventListener('pos:reset-to-dine-in', onResetToDineIn);
+    return () => window.removeEventListener('pos:reset-to-dine-in', onResetToDineIn);
+  }, []);
+
   const handleModeChange = (nextMode: PosMode) => {
     setPosMode(nextMode);
-    if (nextMode !== 'dine_in') {
-      setSelectedTableId('');
-      setActiveOrderId(null);
-      setDraftCustomerId('');
-      setDraftCustomerName('');
-      setDraftCustomerPhone('');
-      setDraftGuestCount(1);
-      setIsBillVisible(false);
-    } else {
-      setActiveOrderId(null);
-      setDraftCustomerId('');
-      setDraftCustomerName('');
-      setDraftCustomerPhone('');
-      setDraftGuestCount(1);
-      setIsBillVisible(false);
-    }
+    setSelectedTableId('');
+    setActiveOrderId(null);
+    setDraftCustomerId('');
+    setDraftCustomerName('');
+    setDraftCustomerPhone('');
+    setDraftGuestCount(1);
+    setDiscountPinUnlocked(false);
+    setIsBillVisible(false);
   };
 
   const handleSelectTable = (tid: string) => {
@@ -1740,10 +1848,7 @@ export function PosView() {
       }
 
       if (willBePaid && willBeCompleted) {
-        if (linkedOrd && activeOrderId === linkedOrd.id) {
-          setActiveOrderId(null);
-          setIsBillVisible(false);
-        }
+        resetPosToDefaultDineIn();
         return;
       }
 
@@ -1912,6 +2017,69 @@ export function PosView() {
 
       setShowPayModal(false);
       if (updated.paymentStatus === 'paid') {
+        const payBranch = branches.find((b) => b.id === (updated.branchId || effectiveBranchId));
+        const bName = payBranch?.name || 'Restaurant and SD Coffee TLD';
+        const bNameLo = payBranch?.nameLo || bName;
+        const paidChange = payMethod === 'cash' ? Math.max(0, (tendered > 0 ? tendered : amt) - amt) : 0;
+        const totalDiscountPaid = (Number(updated.discountAmount) || 0) + (Number(updated.promoDiscountAmount) || 0);
+        paidDisplayHoldRef.current = Date.now() + 6500;
+        publishCustomerDisplay({
+          branchId: updated.branchId || effectiveBranchId,
+          branchName: bName,
+          branchNameLo: bNameLo,
+          orderNumber: updated.orderNumber,
+          orderType: updated.orderType,
+          tableName: updated.tableName || '',
+          currency: updated.currency,
+          exchangeRatesSnapshot: updated.exchangeRatesSnapshot || settings.exchangeRates,
+          status: 'paid',
+          paymentMethod: payMethod,
+          items: (updated.items || []).map((it) => ({
+            name: it.name,
+            nameLo: it.nameLo || it.name,
+            qty: it.qty,
+            unitPrice: it.unitPrice,
+            modifierDelta: it.modifierDelta,
+            modifiersText: (it.modifiers || []).map((m) => m.optionName).join(', '),
+            voided: Boolean(it.voided),
+          })),
+          subtotal: updated.subtotal,
+          discountAmount: totalDiscountPaid,
+          serviceChargeAmount: updated.serviceChargeAmount,
+          taxAmount: updated.taxAmount,
+          netTotal: updated.netTotal,
+          paidAmount: updated.paidAmount || updated.netTotal,
+          dueAmount: 0,
+          changeAmount: paidChange,
+        });
+        if (paidDisplayTimerRef.current !== null) {
+          window.clearTimeout(paidDisplayTimerRef.current);
+        }
+        paidDisplayTimerRef.current = window.setTimeout(() => {
+          paidDisplayHoldRef.current = 0;
+          publishCustomerDisplay({
+            branchId: updated.branchId || effectiveBranchId,
+            branchName: bName,
+            branchNameLo: bNameLo,
+            orderNumber: '',
+            orderType: 'dine_in',
+            tableName: '',
+            currency: settings.baseCurrency,
+            exchangeRatesSnapshot: settings.exchangeRates,
+            status: 'idle',
+            paymentMethod: '',
+            items: [],
+            subtotal: 0,
+            discountAmount: 0,
+            serviceChargeAmount: 0,
+            taxAmount: 0,
+            netTotal: 0,
+            paidAmount: 0,
+            dueAmount: 0,
+            changeAmount: 0,
+          });
+        }, 6500);
+
         setPrintModal({
           kind: 'receipt',
           title: `${lang === 'lo' ? 'ໃບບິນ' : 'Receipt'} · ${updated.orderNumber}`,
@@ -1921,16 +2089,12 @@ export function PosView() {
                 completeReceiptLabel: lang === 'lo' ? 'ອອກບິນສຳເລັດ' : 'Finish Receipt',
                 onCompleteReceipt: async () => {
                   await issueOnlineOrderReceipt(paidOnlineOrd);
+                  resetPosToDefaultDineIn();
                 },
               }
             : {}),
         });
-        setActiveOrderId(null);
-        setDraftCustomerId('');
-        setDraftCustomerName('');
-        setDraftCustomerPhone('');
-        setRedeemPointsInput('');
-        setIsBillVisible(false);
+        resetPosToDefaultDineIn();
       }
     } catch (err) {
       const msg = formatFirestoreErrorMessage(err, lang);
@@ -2101,6 +2265,17 @@ export function PosView() {
                   </span>
                 </button>
               )}
+
+              <a
+                href={`/?display=customer&branch=${encodeURIComponent(effectiveBranchId)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={lang === 'lo' ? 'ເປີດໜ້າຈໍລູກຄ້າເບິ່ງບິນ (ຈໍທີ 2)' : 'Open Customer-Facing Bill Display'}
+                className="h-8 xl:h-9 px-2.5 xl:px-3 rounded-xl border border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] text-[11px] xl:text-xs font-semibold hover:bg-[#EAF7EE] whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>{lang === 'lo' ? 'ຈໍລູກຄ້າ' : 'Customer Screen'}</span>
+              </a>
 
               <button
                 type="button"
@@ -2745,6 +2920,7 @@ export function PosView() {
                             completeReceiptLabel: lang === 'lo' ? 'ອອກບິນສຳເລັດ' : 'Finish Receipt',
                             onCompleteReceipt: async () => {
                               await issueOnlineOrderReceipt(ord);
+                              resetPosToDefaultDineIn();
                             },
                           });
                         }}
@@ -5476,13 +5652,7 @@ export function PosView() {
                   authorizedBy: firebaseUser?.email || 'staff',
                 });
                 setShowCreditModal(false);
-                setActiveOrderId(null);
-                setDraftCustomerId('');
-                setDraftCustomerName('');
-                setDraftCustomerPhone('');
-                setRedeemPointsInput('');
-                setDiscountInput('0');
-                setIsBillVisible(false);
+                resetPosToDefaultDineIn();
               } catch (err) {
                 const msg = formatFirestoreErrorMessage(err, lang);
                 setCreditFormError(msg);
@@ -5701,13 +5871,7 @@ export function PosView() {
               authorizedBy: firebaseUser?.email || 'manager',
             });
             setCreditPinOpen(false);
-            setActiveOrderId(null);
-            setDraftCustomerId('');
-            setDraftCustomerName('');
-            setDraftCustomerPhone('');
-            setRedeemPointsInput('');
-            setDiscountInput('0');
-            setIsBillVisible(false);
+            resetPosToDefaultDineIn();
           } catch (err) {
             showToast(formatFirestoreErrorMessage(err, lang), 'error');
           }

@@ -631,6 +631,41 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["code", "name", "nameLo", "discountType", "discountValue", "minSpend", "applicableScope", "isActive"]
+    },
+    "CustomerDisplay": {
+      "title": "CustomerDisplay",
+      "description": "Non-PII live customer-facing POS bill mirror per branch for counter second screens and tablets.",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "branchName": { "type": "string", "maxLength": 120 },
+        "branchNameLo": { "type": "string", "maxLength": 120 },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "orderType": { "type": "string", "enum": ["dine_in", "takeaway", "delivery"] },
+        "tableName": { "type": "string", "maxLength": 60 },
+        "currency": { "type": "string", "enum": ["LAK", "THB", "USD"] },
+        "exchangeRatesSnapshot": { "type": "object" },
+        "status": { "type": "string", "enum": ["idle", "active", "paying", "paid"] },
+        "paymentMethod": { "type": "string", "enum": ["", "cash", "bank_transfer", "qr"] },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "serviceChargeAmount": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "netTotal": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueAmount": { "type": "number" },
+        "changeAmount": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "branchId", "branchName", "branchNameLo", "orderNumber", "orderType", "tableName",
+        "currency", "status", "items", "subtotal", "discountAmount", "serviceChargeAmount",
+        "taxAmount", "netTotal", "paidAmount", "dueAmount", "changeAmount", "updatedAtMs",
+        "updatedByUid", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -655,6 +690,7 @@
     "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "POS and confirmed orders" },
     "/onlineOrders/{orderId}": { "schema": { "$ref": "#/entities/OnlineOrder" }, "description": "Customer online orders" },
     "/kitchenTickets/{ticketId}": { "schema": { "$ref": "#/entities/KitchenTicket" }, "description": "KDS station tickets" },
+    "/customerDisplays/{branchId}": { "schema": { "$ref": "#/entities/CustomerDisplay" }, "description": "Non-PII live customer-facing POS bill display" },
     "/payments/{paymentId}": { "schema": { "$ref": "#/entities/Payment" }, "description": "Payment receipts" },
     "/accounts/{accountId}": { "schema": { "$ref": "#/entities/Account" }, "description": "Cash, Bank, and QR accounts" },
     "/cashShifts/{shiftId}": { "schema": { "$ref": "#/entities/CashShift" }, "description": "Cash register shifts" },

@@ -1,14 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { Check, Copy, Download, ExternalLink, Globe, QrCode, Smartphone, Wifi, X } from 'lucide-react';
+import {
+  Check,
+  ChefHat,
+  Coffee,
+  Copy,
+  Download,
+  ExternalLink,
+  Globe,
+  Monitor,
+  QrCode,
+  Smartphone,
+  Tv,
+  Wifi,
+  X,
+} from 'lucide-react';
 import { useCafe } from '../context/CafeContext';
 
-type ShareMode = 'customer' | 'staff';
+type ShareMode = 'customer' | 'staff' | 'cfd' | 'kds_kitchen' | 'kds_bar' | 'tables_tv';
 
 const PERMANENT_HOSTING_URL = 'https://restau-coffees-shop-tld.web.app';
 
 export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { lang, settings, showToast } = useCafe();
+  const { lang, settings, effectiveBranchId, showToast } = useCafe();
   const [shareMode, setShareMode] = useState<ShareMode>('customer');
   const [copiedType, setCopiedType] = useState<'url' | 'perm' | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -19,13 +33,62 @@ export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => 
     typeof window !== 'undefined' &&
     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
-  const customerUrl = `${origin}/?order=1`;
-  const staffUrl = `${origin}/?mode=staff`;
-  const activeUrl = shareMode === 'customer' ? customerUrl : staffUrl;
+  const brParam = effectiveBranchId ? `&branch=${encodeURIComponent(effectiveBranchId)}` : '';
 
-  const permanentCustomerUrl = `${PERMANENT_HOSTING_URL}/?order=1`;
-  const permanentStaffUrl = `${PERMANENT_HOSTING_URL}/?mode=staff`;
-  const activePermanentUrl = shareMode === 'customer' ? permanentCustomerUrl : permanentStaffUrl;
+  const buildPath = (mode: ShareMode) => {
+    switch (mode) {
+      case 'customer':
+        return '/?order=1';
+      case 'staff':
+        return '/?mode=staff';
+      case 'cfd':
+        return `/?display=customer${brParam}`;
+      case 'kds_kitchen':
+        return `/?display=kds&station=kitchen${brParam}`;
+      case 'kds_bar':
+        return `/?display=kds&station=bar_dessert${brParam}`;
+      case 'tables_tv':
+        return `/?display=tables${brParam}`;
+    }
+  };
+
+  const activeUrl = `${origin}${buildPath(shareMode)}`;
+  const activePermanentUrl = `${PERMANENT_HOSTING_URL}${buildPath(shareMode)}`;
+
+  const modeDescription = (() => {
+    switch (shareMode) {
+      case 'customer':
+        return {
+          lo: 'ລູກຄ້າສະແກນ QR ນີ້ເພື່ອເປີດໜ້າເມນູ, ຈອງໂຕະ & ສັ່ງອາຫານອອນລາຍໄດ້ເລີຍ',
+          en: 'Customers scan this QR to view the menu, book a table & order online',
+        };
+      case 'staff':
+        return {
+          lo: 'ພະນັກງານສະແກນ QR ນີ້ເພື່ອເຂົ້າໜ້າ Login / POS ຜ່ານມືຖືຫຼືແທັບເລັດ',
+          en: 'Staff scan this QR to open Login / POS on mobile or tablet',
+        };
+      case 'cfd':
+        return {
+          lo: 'ເປີດເທິງຈໍທີ 2 ຫຼື ແທັບເລັດໜ້າເຄົາເຕີ ເພື່ອໃຫ້ລູກຄ້າເຫັນບິນ ແລະ ຍອດຊຳລະສົດ',
+          en: 'Open on counter second screen or tablet so customers see their live itemized bill',
+        };
+      case 'kds_kitchen':
+        return {
+          lo: 'ເປີດເທິງຈໍ/ແທັບເລັດໃນຄົວ ເພື່ອເບິ່ງລາຍການອາຫານ ແລະ ກົດ "ກຳລັງປຸງແຕ່ງ / ພ້ອມເສີບ"',
+          en: 'Open on kitchen screen/tablet to track dishes and tap Preparing / Ready',
+        };
+      case 'kds_bar':
+        return {
+          lo: 'ເປີດເທິງຈໍ/ແທັບເລັດຫ້ອງບາກາເຟ & ຂອງຫວານ ເພື່ອຮັບອໍເດີເຄື່ອງດື່ມ-ເຄັກແຍກສະເພາະ',
+          en: 'Open on Bar & Dessert counter screen to handle beverage and dessert tickets',
+        };
+      case 'tables_tv':
+        return {
+          lo: 'ເປີດເທິງຈໍ TV ຫຼື ແທັບເລັດໜ້າຮ້ານ ເພື່ອໂຊສະຖານະໂຕະຫວ່າງ/ບໍ່ຫວ່າງໃຫ້ລູກຄ້າເຫັນສົດ',
+          en: 'Open on lobby Smart TV or tablet to display live available tables in store',
+        };
+    }
+  })();
 
   useEffect(() => {
     if (!open || !canvasRef.current) return;
@@ -55,7 +118,7 @@ export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => 
     }
     setCopiedType(type);
     showToast(
-      lang === 'lo' ? 'ກັອບປີ້ລິ້ງແລ້ວ! ສາມາດສົ່ງໃຫ້ລູກຄ້າ ຫຼື ພະນັກງານໄດ້ເລີຍ.' : 'Link copied! Ready to share.',
+      lang === 'lo' ? 'ກັອບປີ້ລິ້ງແລ້ວ! ສາມາດສົ່ງໃຫ້ລູກຄ້າ ຫຼື ຕໍ່ໜ້າຈໍໄດ້ເລີຍ.' : 'Link copied! Ready to use.',
       'success',
     );
     setTimeout(() => setCopiedType(null), 2000);
@@ -77,11 +140,9 @@ export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => 
       const ctx = card.getContext('2d');
       if (!ctx) return;
 
-      // Soft warm cream card background
       ctx.fillStyle = '#FAF7F2';
       ctx.fillRect(0, 0, card.width, card.height);
 
-      // Forest green top banner
       ctx.fillStyle = '#14532D';
       ctx.fillRect(0, 0, card.width, 136);
 
@@ -90,21 +151,11 @@ export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => 
       ctx.font = 'bold 30px sans-serif';
       ctx.fillText('Restaurant and SD Coffee TLD', card.width / 2, 62);
 
-      ctx.font = '600 20px sans-serif';
+      ctx.font = '600 18px sans-serif';
       ctx.fillStyle = '#DCFCE7';
-      ctx.fillText(
-        shareMode === 'customer'
-          ? lang === 'lo'
-            ? 'ສະແກນ QR ເພື່ອເບິ່ງເມນູ, ຈອງໂຕະ & ສັ່ງອາຫານອອນລາຍ'
-            : 'Scan QR to View Menu, Reserve Table & Order Online'
-          : lang === 'lo'
-            ? 'ສະແກນ QR ເຂົ້າໃຊ້ງານລະບົບພະນັກງານ (POS / KDS)'
-            : 'Scan QR for Staff Login (POS / KDS)',
-        card.width / 2,
-        104,
-      );
+      const bannerSub = lang === 'lo' ? modeDescription.lo : modeDescription.en;
+      ctx.fillText(bannerSub.length > 56 ? `${bannerSub.slice(0, 53)}...` : bannerSub, card.width / 2, 104);
 
-      // White inner frame for QR
       ctx.fillStyle = '#FFFFFF';
       ctx.strokeStyle = '#D5E4D8';
       ctx.lineWidth = 4;
@@ -122,8 +173,8 @@ export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => 
       ctx.font = '600 17px sans-serif';
       ctx.fillText(
         lang === 'lo'
-          ? 'ເປີດໄດ້ທັງມືຖື iPhone / Android / Tablet / PC (Wi-Fi & 4G/5G)'
-          : 'Works on iPhone, Android, Tablet & PC over Wi-Fi or 4G/5G',
+          ? 'ເປີດໄດ້ທັງມືຖື iPhone / Android / Tablet / PC / Smart TV'
+          : 'Works on iPhone, Android, Tablet, PC & Smart TV',
         card.width / 2,
         840,
       );
@@ -144,7 +195,7 @@ export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => 
       onClick={onClose}
     >
       <div
-        className="bg-white border border-[#E5DFD3] rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
+        className="bg-white border border-[#E5DFD3] rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 bg-gradient-to-r from-[#14532D] to-[#1D6A3B] text-white flex items-center justify-between gap-3">
@@ -154,7 +205,7 @@ export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => 
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-bold truncate">
-                {lang === 'lo' ? 'ແຊລິ້ງ & QR ມືຖື (ເປີດນອກຮ້ານ / 4G / Wi-Fi)' : 'Share Link & Mobile QR Code'}
+                {lang === 'lo' ? 'ແຊລິ້ງ, QR ມືຖື & ຕໍ່ໜ້າຈໍແຍກໃນຮ້ານ' : 'Share Links, Mobile QR & Multi-Screen Displays'}
               </h2>
               <p className="text-[11px] text-emerald-100 truncate">{storeTitle}</p>
             </div>
@@ -169,7 +220,7 @@ export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => 
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4">
-          {/* Customer vs Staff QR switcher */}
+          {/* Primary Portal QR Switcher */}
           <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#FAF7F2] border border-[#E5DFD3]">
             <button
               type="button"
@@ -178,8 +229,8 @@ export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => 
                 shareMode === 'customer' ? 'bg-[#14532D] text-white shadow-xs' : 'text-[#526056] hover:bg-white'
               }`}
             >
-              <Globe className="w-3.5 h-3.5" />
-              <span>{lang === 'lo' ? 'QR ລູກຄ້າສັ່ງອອນລາຍ / ຈອງໂຕະ' : 'Customer Menu & Booking QR'}</span>
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span>{lang === 'lo' ? 'ລູກຄ້າສັ່ງອອນລາຍ / ຈອງໂຕະ' : 'Customer Ordering & Booking'}</span>
             </button>
             <button
               type="button"
@@ -188,25 +239,77 @@ export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => 
                 shareMode === 'staff' ? 'bg-[#14532D] text-white shadow-xs' : 'text-[#526056] hover:bg-white'
               }`}
             >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span>{lang === 'lo' ? 'QR ພະນັກງານ / ມືຖື POS' : 'Staff POS / Mobile QR'}</span>
+              <Smartphone className="w-3.5 h-3.5 shrink-0" />
+              <span>{lang === 'lo' ? 'ພະນັກງານ / ມືຖື POS' : 'Staff POS / Mobile'}</span>
             </button>
+          </div>
+
+          {/* 4 Dedicated In-Store Station Screens */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-bold uppercase tracking-wide text-[#526056]">
+              {lang === 'lo' ? 'ຈໍສະແດງຜົນແຍກພາຍໃນຮ້ານ (ຕໍ່ຈໍທີ 2 / ແທັບເລັດ / TV)' : 'In-Store Dedicated Station Screens'}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <button
+                type="button"
+                onClick={() => setShareMode('cfd')}
+                className={`p-2 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
+                  shareMode === 'cfd'
+                    ? 'bg-[#14532D] text-white border-[#14532D]'
+                    : 'bg-[#FAF7F2] border-[#E5DFD3] text-[#1A241E] hover:border-[#14532D]'
+                }`}
+              >
+                <Monitor className="w-4 h-4" />
+                <span>{lang === 'lo' ? 'ຈໍລູກຄ້າເບິ່ງບິນ' : 'Customer Bill'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShareMode('kds_kitchen')}
+                className={`p-2 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
+                  shareMode === 'kds_kitchen'
+                    ? 'bg-[#14532D] text-white border-[#14532D]'
+                    : 'bg-[#FAF7F2] border-[#E5DFD3] text-[#1A241E] hover:border-[#14532D]'
+                }`}
+              >
+                <ChefHat className="w-4 h-4" />
+                <span>{lang === 'lo' ? 'ຈໍຄົວ (KDS)' : 'Kitchen Screen'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShareMode('kds_bar')}
+                className={`p-2 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
+                  shareMode === 'kds_bar'
+                    ? 'bg-[#14532D] text-white border-[#14532D]'
+                    : 'bg-[#FAF7F2] border-[#E5DFD3] text-[#1A241E] hover:border-[#14532D]'
+                }`}
+              >
+                <Coffee className="w-4 h-4" />
+                <span>{lang === 'lo' ? 'ຈໍບາ & ຂອງຫວານ' : 'Bar & Dessert'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShareMode('tables_tv')}
+                className={`p-2 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
+                  shareMode === 'tables_tv'
+                    ? 'bg-[#14532D] text-white border-[#14532D]'
+                    : 'bg-[#FAF7F2] border-[#E5DFD3] text-[#1A241E] hover:border-[#14532D]'
+                }`}
+              >
+                <Tv className="w-4 h-4" />
+                <span>{lang === 'lo' ? 'ຈໍໂຊໂຕະຫວ່າງ' : 'Live Tables TV'}</span>
+              </button>
+            </div>
           </div>
 
           {/* QR Preview Card */}
           <div className="bg-gradient-to-b from-[#FAF7F2] to-white border border-[#E5DFD3] rounded-2xl p-4 flex flex-col items-center text-center">
             <div className="bg-white p-3 rounded-2xl border border-[#DCE6DE] shadow-sm">
-              <canvas ref={canvasRef} className="block w-[200px] h-[200px]" />
+              <canvas ref={canvasRef} className="block w-[190px] h-[190px]" />
             </div>
-            <p className="mt-3 text-xs font-bold text-[#14532D]">
-              {shareMode === 'customer'
-                ? lang === 'lo'
-                  ? 'ລູກຄ້າສະແກນ QR ນີ້ເພື່ອເປີດໜ້າເມນູ & ສັ່ງອາຫານອອນລາຍໄດ້ເລີຍ'
-                  : 'Customers scan this QR to open the menu & order online directly'
-                : lang === 'lo'
-                  ? 'ພະນັກງານສະແກນ QR ນີ້ເພື່ອເຂົ້າໜ້າ Login / POS ຜ່ານມືຖືຫຼືແທັບເລັດ'
-                  : 'Staff scan this QR to open Login / POS on mobile or tablet'}
-            </p>
+            <p className="mt-3 text-xs font-bold text-[#14532D]">{lang === 'lo' ? modeDescription.lo : modeDescription.en}</p>
             <div className="mt-2 w-full flex items-center gap-1.5">
               <input
                 type="text"
@@ -237,24 +340,23 @@ export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => 
               <a
                 href={activeUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="w-full py-2.5 px-3 rounded-xl border border-[#E5DFD3] bg-white text-[#1A241E] text-xs font-bold hover:bg-[#FAF7F2] inline-flex items-center justify-center gap-1.5"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>{lang === 'lo' ? 'ທົດສອບເປີດລິ້ງ' : 'Open Link'}</span>
+                <span>{lang === 'lo' ? 'ເປີດໜ້າຈໍນີ້ເລີຍ' : 'Open Screen'}</span>
               </a>
             </div>
           </div>
 
-          {/* Permanent URL vs Local Info */}
           {isLocalHost && (
             <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1.5">
               <div className="font-bold flex items-center gap-1.5">
                 <Wifi className="w-3.5 h-3.5 text-amber-700" />
                 <span>
                   {lang === 'lo'
-                    ? 'ກຳລັງເປີດຜ່ານ localhost — ສຳລັບແຈກລູກຄ້ານອກຮ້ານ / 4G ໃຫ້ໃຊ້ລິ້ງຖາວອນ:'
-                    : 'Running on localhost — for external 4G/internet sharing, use the permanent hosting link:'}
+                    ? 'ກຳລັງເປີດຜ່ານ localhost — ສຳລັບແຈກລູກຄ້ານອກຮ້ານ / ແທັບເລັດອື່ນໃຫ້ໃຊ້ລິ້ງຖາວອນ:'
+                    : 'Running on localhost — for external devices or tablets, use the permanent hosting link:'}
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
@@ -272,20 +374,19 @@ export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => 
             </div>
           )}
 
-          {/* Clear usage & permanence note */}
           <div className="p-3.5 rounded-xl bg-[#F4F9F5] border border-[#DCE8DF] text-[11px] text-[#33513E] space-y-1.5 leading-relaxed">
             <div className="font-bold text-[#14532D]">
-              {lang === 'lo' ? 'ຂໍ້ມູນສຳຄັນກ່ຽວກັບລິ້ງຖາວອນ & ການສະແກນ QR:' : 'Permanent URL & Access Guide:'}
+              {lang === 'lo' ? 'ວິທີເຊື່ອມຕໍ່ຫຼາຍໜ້າຈໍ (Multi-Screen):' : 'How to Connect Multiple Screens:'}
             </div>
             <p>
               {lang === 'lo'
-                ? '1. ລິ້ງ Hosting ຖາວອນນີ້ຈະບໍ່ປ່ຽນແປງເລີຍ ເຖິງແມ່ນຈະອັບເດດໂຄ້ດໃໝ່ໃນອະນາຄົດ (QR ທີ່ພິມຕິດໂຕະ/ປ້າຍຮ້ານໃຊ້ໄດ້ຕະຫຼອດ).'
-                : '1. The permanent Hosting URL never changes when you update the app — printed table QR codes keep working forever.'}
+                ? '• ຕໍ່ 2 ຈໍໃນຄອມດຽວກັນ (HDMI): ກົດ "ເປີດໜ້າຈໍນີ້ເລີຍ" ແລ້ວລາກໜ້າຕ່າງ Browser ນັ້ນໄປໃສ່ຈໍທີ 2 ແລ້ວກົດ "ເຕັມຈໍ".'
+                : '• Dual HDMI Monitor on same PC: Click "Open Screen", drag the browser tab onto the second monitor, and click Fullscreen.'}
             </p>
             <p>
               {lang === 'lo'
-                ? '2. ໃຊ້ໄດ້ທັງໃນວົງ Wi-Fi ຮ້ານ ແລະ ຜ່ານອິນເຕີເນັດມືຖື 4G/5G ຈາກທຸກບ່ອນ.'
-                : '2. Works seamlessly both on in-store Wi-Fi and outside over 4G/5G mobile data.'}
+                ? '• ຕໍ່ແທັບເລັດ / iPad / Smart TV ແຍກ: ສະແກນ QR ດ້ານເທິງ ຫຼື ກັອບລິ້ງຖາວອນໄປເປີດໃນອຸປະກອນເຫຼົ່ານັ້ນຜ່ານ Wi-Fi ຮ້ານ.'
+                : '• Separate Tablet / iPad / Smart TV: Scan the QR above or open the permanent link on that device over Wi-Fi.'}
             </p>
           </div>
         </div>
