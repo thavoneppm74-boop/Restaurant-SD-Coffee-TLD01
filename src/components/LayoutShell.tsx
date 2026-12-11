@@ -12,7 +12,6 @@ import {
   Globe,
   LayoutDashboard,
   LogOut,
-  QrCode,
   RefreshCw,
   Settings,
   ShoppingBag,
@@ -29,8 +28,6 @@ import { NAV_ITEMS, ROLE_LABELS } from '../constants/i18n';
 import { useCafe } from '../context/CafeContext';
 import type { CurrencyCode, ModuleKey } from '../types/cafe';
 import { BrandLogo } from './BrandLogo';
-import { PWAInstallButton } from './PWAInstallButton';
-import { ShareQrModal } from './ShareQrModal';
 
 const NAV_COLLAPSED_KEY = 'sabaibistro_nav_collapsed_v1';
 
@@ -132,7 +129,6 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
     toast,
   } = useCafe();
 
-  const [shareQrOpen, setShareQrOpen] = useState(false);
   const [avatarLoadError, setAvatarLoadError] = useState(false);
   const headerScrollRef = useRef<HTMLDivElement | null>(null);
   const [navCollapsed, setNavCollapsed] = useState<boolean>(() => {
@@ -323,20 +319,6 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
               <span className="truncate">{lang === 'lo' ? 'ໜ້າເວັບເພດຮ້ານ / ສັ່ງອອນລາຍ' : 'Restaurant Webpage'}</span>
             </button>
 
-            <PWAInstallButton
-              variant="sidebar"
-              className="!py-2 !text-[13px] lg:!text-xs !rounded-xl"
-            />
-
-            <button
-              type="button"
-              onClick={() => setShareQrOpen(true)}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-[#C7DFCE] bg-white text-[13px] lg:text-xs font-semibold text-[#14532D] hover:bg-[#EAF7EE] cursor-pointer shadow-xs whitespace-nowrap"
-            >
-              <QrCode className="w-4 h-4 lg:w-3.5 lg:h-3.5 text-[#14532D] shrink-0" />
-              <span className="truncate">{lang === 'lo' ? 'ແຊລິ້ງ / QR ມືຖື' : 'Share Link / Mobile QR'}</span>
-            </button>
-
             <div className="pt-2 border-t border-[#E5DFD3] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 {userPhotoUrl ? (
@@ -498,16 +480,6 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                 <span className="hidden xl:inline">{lang === 'lo' ? 'ພ້ອມເສີບ' : 'Ready'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setShareQrOpen(true)}
-                title={lang === 'lo' ? 'ແຊລິ້ງ & QR Code' : 'Share Link & QR Code'}
-                className="h-8 sm:h-9 px-2.5 rounded-xl border border-[#C7DFCE] bg-gradient-to-r from-[#F4FBF6] to-[#E8F5EC] text-xs font-semibold text-[#14532D] hover:from-[#EAF7EE] hover:to-[#DCF0E2] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
-              >
-                <QrCode className="w-3.5 h-3.5 shrink-0" />
-                <span>{lang === 'lo' ? 'ແຊລິ້ງ' : 'Share Link'}</span>
-              </button>
-
               {(isOwner || userProfile?.branchId === 'all') && branches.length > 0 && (
                 <select
                   value={selectedBranchId}
@@ -560,8 +532,6 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <ShareQrModal open={shareQrOpen} onClose={() => setShareQrOpen(false)} />
-
         {quotaExceededError && (
           <div className="no-print mx-3 sm:mx-4 lg:mx-6 mt-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 shadow-xs flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0 flex-1">
@@ -581,7 +551,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <a
-                href="https://console.firebase.google.com/project/restaurant-and-cafe-system/firestore/databases/ai-studio-3b61c47c-7f41-4599-8532-a56c4e7df6a8/data?openUpgradeDialog=true"
+                href="https://console.firebase.google.com/project/restau-coffees-shop-tld/firestore/databases/ai-studio-restaurantsdcoff-1825d265-b3bd-42bf-9c04-5b29787afeac/data?openUpgradeDialog=true"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-700 text-white text-[11px] font-bold hover:bg-amber-800"

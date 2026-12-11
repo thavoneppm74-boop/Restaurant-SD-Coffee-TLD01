@@ -21,7 +21,7 @@ import { useCafe } from '../context/CafeContext';
 import type { Category, KitchenStation, ModifierGroup, ModifierOption, Product, Promotion } from '../types/cafe';
 import { formatDateDMY, formatMoney, makeId, sortProductsByCategoryAndOrder, toLocalYMD } from '../utils/cafeMath';
 import { buildCsvContent, downloadCsvFile, parseCsvBoolean, parseCsvNumber, parseCsvObjects } from '../utils/csvHelper';
-import { translateLaoToEnglish } from '../utils/laoTranslator';
+import { translateEnglishToLao, translateLaoToEnglish } from '../utils/laoTranslator';
 import { DraggableModal } from './DraggableModal';
 import { FormattedNumberInput } from './FormattedNumberInput';
 
@@ -312,7 +312,7 @@ export function MenuView() {
       : [];
     const csv = buildCsvContent(headers, rows);
     const ymd = new Date().toISOString().slice(0, 10);
-    downloadCsvFile(`sabaibistro_menu_${ymd}.csv`, csv);
+    downloadCsvFile(`restaurant_sd_coffee_tld_menu_${ymd}.csv`, csv);
     showToast(
       lang === 'lo' ? `ສົ່ງອອກ CSV ເມນູ ${rows.length} ລາຍການສຳເລັດ` : `Exported ${rows.length} menu items`,
       'success',
@@ -914,7 +914,8 @@ export function MenuView() {
                   value={editingProd.nameLo}
                   onChange={(e) => {
                     const nextLo = e.target.value;
-                    const shouldAuto = prodAutoEn || !editingProd.name.trim();
+                    const prevAutoEn = translateLaoToEnglish(editingProd.nameLo, products);
+                    const shouldAuto = prodAutoEn || !editingProd.name.trim() || editingProd.name.trim() === prevAutoEn;
                     setEditingProd({
                       ...editingProd,
                       nameLo: nextLo,
@@ -934,10 +935,17 @@ export function MenuView() {
                     type="button"
                     onClick={() => {
                       setProdAutoEn(true);
-                      setEditingProd({
-                        ...editingProd,
-                        name: translateLaoToEnglish(editingProd.nameLo, products),
-                      });
+                      if (editingProd.nameLo.trim()) {
+                        setEditingProd({
+                          ...editingProd,
+                          name: translateLaoToEnglish(editingProd.nameLo, products),
+                        });
+                      } else if (editingProd.name.trim()) {
+                        setEditingProd({
+                          ...editingProd,
+                          nameLo: translateEnglishToLao(editingProd.name, products),
+                        });
+                      }
                     }}
                     className="text-[11px] font-semibold text-[#14532D] hover:underline cursor-pointer"
                   >
@@ -950,8 +958,14 @@ export function MenuView() {
                   value={editingProd.name}
                   onChange={(e) => {
                     const nextEn = e.target.value;
+                    const prevAutoLo = translateEnglishToLao(editingProd.name, products);
+                    const shouldAutoLo = !editingProd.nameLo.trim() || editingProd.nameLo.trim() === prevAutoLo;
                     setProdAutoEn(nextEn.trim() === '');
-                    setEditingProd({ ...editingProd, name: nextEn });
+                    setEditingProd({
+                      ...editingProd,
+                      name: nextEn,
+                      nameLo: shouldAutoLo ? translateEnglishToLao(nextEn, products) : editingProd.nameLo,
+                    });
                   }}
                   className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
                 />
@@ -1228,7 +1242,8 @@ export function MenuView() {
                 value={editingCat.nameLo}
                 onChange={(e) => {
                   const nextLo = e.target.value;
-                  const shouldAuto = catAutoEn || !editingCat.name.trim();
+                  const prevAutoEn = translateLaoToEnglish(editingCat.nameLo, categories);
+                  const shouldAuto = catAutoEn || !editingCat.name.trim() || editingCat.name.trim() === prevAutoEn;
                   setEditingCat({
                     ...editingCat,
                     nameLo: nextLo,
@@ -1247,10 +1262,17 @@ export function MenuView() {
                   type="button"
                   onClick={() => {
                     setCatAutoEn(true);
-                    setEditingCat({
-                      ...editingCat,
-                      name: translateLaoToEnglish(editingCat.nameLo, categories),
-                    });
+                    if (editingCat.nameLo.trim()) {
+                      setEditingCat({
+                        ...editingCat,
+                        name: translateLaoToEnglish(editingCat.nameLo, categories),
+                      });
+                    } else if (editingCat.name.trim()) {
+                      setEditingCat({
+                        ...editingCat,
+                        nameLo: translateEnglishToLao(editingCat.name, categories),
+                      });
+                    }
                   }}
                   className="text-[11px] font-semibold text-[#14532D] hover:underline cursor-pointer"
                 >
@@ -1263,8 +1285,14 @@ export function MenuView() {
                 value={editingCat.name}
                 onChange={(e) => {
                   const nextEn = e.target.value;
+                  const prevAutoLo = translateEnglishToLao(editingCat.name, categories);
+                  const shouldAutoLo = !editingCat.nameLo.trim() || editingCat.nameLo.trim() === prevAutoLo;
                   setCatAutoEn(nextEn.trim() === '');
-                  setEditingCat({ ...editingCat, name: nextEn });
+                  setEditingCat({
+                    ...editingCat,
+                    name: nextEn,
+                    nameLo: shouldAutoLo ? translateEnglishToLao(nextEn, categories) : editingCat.nameLo,
+                  });
                 }}
                 className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
               />
@@ -1321,7 +1349,8 @@ export function MenuView() {
                   value={editingMod.nameLo}
                   onChange={(e) => {
                     const nextLo = e.target.value;
-                    const shouldAuto = modAutoEn || !editingMod.name.trim();
+                    const prevAutoEn = translateLaoToEnglish(editingMod.nameLo, modifierGroups);
+                    const shouldAuto = modAutoEn || !editingMod.name.trim() || editingMod.name.trim() === prevAutoEn;
                     setEditingMod({
                       ...editingMod,
                       nameLo: nextLo,
@@ -1340,10 +1369,17 @@ export function MenuView() {
                     type="button"
                     onClick={() => {
                       setModAutoEn(true);
-                      setEditingMod({
-                        ...editingMod,
-                        name: translateLaoToEnglish(editingMod.nameLo, modifierGroups),
-                      });
+                      if (editingMod.nameLo.trim()) {
+                        setEditingMod({
+                          ...editingMod,
+                          name: translateLaoToEnglish(editingMod.nameLo, modifierGroups),
+                        });
+                      } else if (editingMod.name.trim()) {
+                        setEditingMod({
+                          ...editingMod,
+                          nameLo: translateEnglishToLao(editingMod.name, modifierGroups),
+                        });
+                      }
                     }}
                     className="text-[11px] font-semibold text-[#14532D] hover:underline cursor-pointer"
                   >
@@ -1356,8 +1392,14 @@ export function MenuView() {
                   value={editingMod.name}
                   onChange={(e) => {
                     const nextEn = e.target.value;
+                    const prevAutoLo = translateEnglishToLao(editingMod.name, modifierGroups);
+                    const shouldAutoLo = !editingMod.nameLo.trim() || editingMod.nameLo.trim() === prevAutoLo;
                     setModAutoEn(nextEn.trim() === '');
-                    setEditingMod({ ...editingMod, name: nextEn });
+                    setEditingMod({
+                      ...editingMod,
+                      name: nextEn,
+                      nameLo: shouldAutoLo ? translateEnglishToLao(nextEn, modifierGroups) : editingMod.nameLo,
+                    });
                   }}
                   className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
                 />
@@ -1427,8 +1469,17 @@ export function MenuView() {
                     placeholder={lang === 'lo' ? 'ພາສາອັງກິດ' : 'English'}
                     value={opt.name}
                     onChange={(e) => {
+                      const nextEn = e.target.value;
+                      const prevAutoLo = translateEnglishToLao(opt.name);
+                      const shouldAutoLo = !opt.nameLo.trim() || opt.nameLo.trim() === prevAutoLo;
                       const next: ModifierOption[] = editingMod.options.map((o, i) =>
-                        i === idx ? { ...o, name: e.target.value } : o,
+                        i === idx
+                          ? {
+                              ...o,
+                              name: nextEn,
+                              nameLo: shouldAutoLo ? translateEnglishToLao(nextEn) : o.nameLo,
+                            }
+                          : o,
                       );
                       setEditingMod({ ...editingMod, options: next });
                     }}
@@ -1618,10 +1669,12 @@ export function MenuView() {
                   value={editingPromo.nameLo}
                   onChange={(e) => {
                     const nextLo = e.target.value;
+                    const prevAutoEn = translateLaoToEnglish(editingPromo.nameLo);
+                    const shouldAuto = promoAutoEn || !editingPromo.name.trim() || editingPromo.name.trim() === prevAutoEn;
                     setEditingPromo({
                       ...editingPromo,
                       nameLo: nextLo,
-                      name: promoAutoEn || !editingPromo.name.trim() ? translateLaoToEnglish(nextLo) : editingPromo.name,
+                      name: shouldAuto ? translateLaoToEnglish(nextLo) : editingPromo.name,
                     });
                   }}
                   className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3]"
@@ -1635,8 +1688,15 @@ export function MenuView() {
                   type="text"
                   value={editingPromo.name}
                   onChange={(e) => {
-                    setPromoAutoEn(false);
-                    setEditingPromo({ ...editingPromo, name: e.target.value });
+                    const nextEn = e.target.value;
+                    const prevAutoLo = translateEnglishToLao(editingPromo.name);
+                    const shouldAutoLo = !editingPromo.nameLo.trim() || editingPromo.nameLo.trim() === prevAutoLo;
+                    setPromoAutoEn(nextEn.trim() === '');
+                    setEditingPromo({
+                      ...editingPromo,
+                      name: nextEn,
+                      nameLo: shouldAutoLo ? translateEnglishToLao(nextEn) : editingPromo.nameLo,
+                    });
                   }}
                   className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3]"
                 />

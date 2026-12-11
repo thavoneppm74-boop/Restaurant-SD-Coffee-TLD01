@@ -111,7 +111,7 @@ app.use((req, res, next) => {
 });
 
 const server = app.listen(port, '0.0.0.0', () => {
-  console.log(`SabaiBistro server listening on http://0.0.0.0:${port}`);
+  console.log(`Restaurant and SD Coffee TLD server listening on http://0.0.0.0:${port}`);
   if (!fs.existsSync(indexHtmlPath)) {
     ensureDistBuildInBackground();
   }

@@ -48,7 +48,7 @@ service cloud.firestore {
       return isVerified()
         && 'email' in request.auth.token
         && request.auth.token.email is string
-        && request.auth.token.email.lower() == 'thaprovcoor@gmail.com';
+        && request.auth.token.email.lower() == 'msstoulidarestaucoffeeshop@gmail.com';
     }
 
     function userDocExists() {
@@ -752,7 +752,7 @@ service cloud.firestore {
             hasPerm('settings', 'edit')
             && existing().role != 'owner'
             && incoming().role != 'owner'
-            && existing().email.lower() != 'thaprovcoor@gmail.com'
+            && existing().email.lower() != 'msstoulidarestaucoffeeshop@gmail.com'
           ) ||
           (
             request.auth.uid == userId &&
@@ -761,7 +761,7 @@ service cloud.firestore {
         );
       allow delete: if isValidId(userId)
         && userId != request.auth.uid
-        && existing().email.lower() != 'thaprovcoor@gmail.com'
+        && existing().email.lower() != 'msstoulidarestaucoffeeshop@gmail.com'
         && (
           isOwner() ||
           ((hasPerm('settings', 'edit') || hasPerm('settings', 'delete')) && existing().role != 'owner')

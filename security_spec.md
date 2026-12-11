@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants (The Eight Pillars)
 1. **Master Gate & Branch Isolation**: Every branch-scoped record (`tables`, `orders`, `kitchenTickets`, `payments`, `accounts`, `cashShifts`, `expenses`, `employees`, `attendance`, `payroll`, `purchaseOrders`, `goodsReceipts`, `stockMovements`) requires `branchId` matching `^[a-zA-Z0-9_\\-]+$`. Non-owner staff can only read/write documents matching their assigned `branchId`.
-2. **Verified Identity & Anti-Spoofing**: Bootstrapped owner is strictly `request.auth.token.email == 'thaprovcoor@gmail.com' && request.auth.token.email_verified == true`. Staff roles are resolved exclusively from `/users/$(request.auth.uid)` (`isActive == true`). Self-registration cannot assign `role: 'owner'` or modify RBAC fields (`role`, `branchId`, `isActive`, `permissions`).
+2. **Verified Identity & Anti-Spoofing**: Bootstrapped owner is strictly `request.auth.token.email == 'msstoulidarestaucoffeeshop@gmail.com' && request.auth.token.email_verified == true`. Staff roles are resolved exclusively from `/users/$(request.auth.uid)` (`isActive == true`). Self-registration cannot assign `role: 'owner'` or modify RBAC fields (`role`, `branchId`, `isActive`, `permissions`).
 3. **Path Variable Hardening**: Every single-doc `get`, `create`, `update`, `delete` validates `isValidId(docId)` (`^[a-zA-Z0-9_\\-]+$`, max 128 chars).
 4. **PII Isolation**:
    - `users/{uid}` and `staffInvites/{inviteId}` are strictly restricted to owner/manager or matching verified user (`uid == request.auth.uid`), never blanket-readable by all signed-in users.
@@ -14,7 +14,7 @@
 8. **Secure List Queries**: No `allow list: if isSignedIn()` blanket rules without evaluating `resource.data` role/branch constraints.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)
-1. **Unverified Email Spoof**: User with `email: 'thaprovcoor@gmail.com'` and `email_verified: false` tries to read `users` or write `branches`.
+1. **Unverified Email Spoof**: User with `email: 'msstoulidarestaucoffeeshop@gmail.com'` and `email_verified: false` tries to read `users` or write `branches`.
 2. **Self-Privilege Escalation**: Cashier signs in and attempts `setDoc('/users/' + uid, { role: 'owner', branchId: 'all', isActive: true })`.
 3. **Shadow Ghost Field Injection**: Staff tries to create a `Product` with an extra shadow field `isSystemVerified: true`.
 4. **Cross-Branch Order Tampering**: Cashier assigned to `branch_vte` attempts to read or create an `Order` with `branchId: 'branch_lpq'`.

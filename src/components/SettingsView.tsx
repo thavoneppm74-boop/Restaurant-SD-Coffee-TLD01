@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Bell, Building2, Clock, Crown, DatabaseBackup, Download, History, Image as ImageIcon, KeyRound, Pencil, Printer, RotateCcw, Save, Shield, Sliders, Trash2, Upload, Users } from 'lucide-react';
+import { Bell, Building2, Clock, Crown, DatabaseBackup, Download, History, Image as ImageIcon, KeyRound, Laptop, Pencil, Printer, QrCode, RotateCcw, Save, Shield, Sliders, Trash2, Upload, Users } from 'lucide-react';
 import { NAV_ITEMS, ROLE_DEFAULT_PERMISSIONS, ROLE_LABELS, labelMemberTier } from '../constants/i18n';
 import { useCafe } from '../context/CafeContext';
 import type { Branch, CurrencyCode, LoyaltyConfig, MemberTier, ModuleKey, PermissionAction, PermissionsMap, StaffInvite, UserProfile, UserRole } from '../types/cafe';
 import { makeId, resolveLoyaltyConfig } from '../utils/cafeMath';
+import { translateEnglishToLao, translateLaoToEnglish } from '../utils/laoTranslator';
 import { DraggableModal } from './DraggableModal';
 import { FormattedNumberInput } from './FormattedNumberInput';
+import { PWAInstallButton } from './PWAInstallButton';
+import { ShareQrModal } from './ShareQrModal';
 
-const BOOTSTRAP_OWNER_EMAIL = 'thaprovcoor@gmail.com';
+const BOOTSTRAP_OWNER_EMAIL = 'msstoulidarestaucoffeeshop@gmail.com';
 
 export function SettingsView() {
   const {
@@ -57,6 +60,30 @@ export function SettingsView() {
     settings.soundAlerts?.readyOrderEnabled !== false,
   );
   const [loyaltyCfg, setLoyaltyCfg] = useState<LoyaltyConfig>(() => resolveLoyaltyConfig(settings.loyaltyConfig));
+
+  const [shareQrOpen, setShareQrOpen] = useState(false);
+
+  useEffect(() => {
+    setBizName(settings.businessName);
+    setBizNameLo(settings.businessNameLo);
+    setBaseCurrency(settings.baseCurrency);
+    setRateThb(settings.exchangeRates.THB);
+    setRateUsd(settings.exchangeRates.USD);
+    setTaxRate(settings.taxRate);
+    setSvcRate(settings.serviceChargeRate);
+    setReceiptFooter(settings.receiptFooter || '');
+    setReceiptWidth(settings.printerConfig?.receiptWidth || '80mm');
+  }, [
+    settings.businessName,
+    settings.businessNameLo,
+    settings.baseCurrency,
+    settings.exchangeRates.THB,
+    settings.exchangeRates.USD,
+    settings.taxRate,
+    settings.serviceChargeRate,
+    settings.receiptFooter,
+    settings.printerConfig?.receiptWidth,
+  ]);
 
   useEffect(() => {
     setLoyaltyCfg(resolveLoyaltyConfig(settings.loyaltyConfig));
@@ -192,24 +219,31 @@ export function SettingsView() {
     e.target.value = '';
   };
 
-  const togglePerm = (mod: ModuleKey, act: PermissionAction) => {
-    setInvPerms((prev) => ({
+  const applyPermToggle = (prev: PermissionsMap, mod: ModuleKey, act: PermissionAction): PermissionsMap => {
+    const currentMod = prev[mod] || {};
+    const nextVal = !currentMod[act];
+    if (act === 'view' && !nextVal) {
+      return {
+        ...prev,
+        [mod]: { view: false, create: false, edit: false, approve: false, delete: false },
+      };
+    }
+    return {
       ...prev,
       [mod]: {
-        ...(prev[mod] || {}),
-        [act]: !prev[mod]?.[act],
+        ...currentMod,
+        [act]: nextVal,
+        ...(nextVal && act !== 'view' ? { view: true } : {}),
       },
-    }));
+    };
+  };
+
+  const togglePerm = (mod: ModuleKey, act: PermissionAction) => {
+    setInvPerms((prev) => applyPermToggle(prev, mod, act));
   };
 
   const toggleEditUserPerm = (mod: ModuleKey, act: PermissionAction) => {
-    setEditUserPerms((prev) => ({
-      ...prev,
-      [mod]: {
-        ...(prev[mod] || {}),
-        [act]: !prev[mod]?.[act],
-      },
-    }));
+    setEditUserPerms((prev) => applyPermToggle(prev, mod, act));
   };
 
   const countGrantedModules = (perms?: PermissionsMap) => {
@@ -337,7 +371,14 @@ export function SettingsView() {
               <input
                 type="text"
                 value={bizName}
-                onChange={(e) => setBizName(e.target.value)}
+                onChange={(e) => {
+                  const nextEn = e.target.value;
+                  const prevAutoLo = translateEnglishToLao(bizName);
+                  if (!bizNameLo.trim() || bizNameLo.trim() === prevAutoLo) {
+                    setBizNameLo(translateEnglishToLao(nextEn));
+                  }
+                  setBizName(nextEn);
+                }}
                 className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
               />
             </div>
@@ -348,7 +389,14 @@ export function SettingsView() {
               <input
                 type="text"
                 value={bizNameLo}
-                onChange={(e) => setBizNameLo(e.target.value)}
+                onChange={(e) => {
+                  const nextLo = e.target.value;
+                  const prevAutoEn = translateLaoToEnglish(bizNameLo);
+                  if (!bizName.trim() || bizName.trim() === prevAutoEn) {
+                    setBizName(translateLaoToEnglish(nextLo));
+                  }
+                  setBizNameLo(nextLo);
+                }}
                 className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
               />
             </div>
@@ -466,7 +514,7 @@ export function SettingsView() {
                   type="number"
                   min={0}
                   max={86400}
-                  step={5}
+                  step={1}
                   value={posAutoHideSeconds}
                   onChange={(e) => setPosAutoHideSeconds(Math.max(0, Math.min(86400, Math.round(Number(e.target.value) || 0))))}
                   className="w-24 h-9 px-3 rounded-lg border border-[#E5DFD3] bg-white text-sm font-mono-num text-right"
@@ -479,6 +527,9 @@ export function SettingsView() {
             <div className="flex flex-wrap items-center gap-1.5 pt-1">
               {[
                 { sec: 0, lo: 'ປິດ (0)', en: 'Off (0)' },
+                { sec: 5, lo: '5 ວິນາທີ', en: '5 sec' },
+                { sec: 10, lo: '10 ວິນາທີ', en: '10 sec' },
+                { sec: 15, lo: '15 ວິນາທີ', en: '15 sec' },
                 { sec: 30, lo: '30 ວິນາທີ', en: '30 sec' },
                 { sec: 60, lo: '1 ນາທີ (60 ວິ)', en: '1 min (60s)' },
                 { sec: 120, lo: '2 ນາທີ (120 ວິ)', en: '2 min (120s)' },
@@ -690,6 +741,39 @@ export function SettingsView() {
                 {lang === 'lo' ? 'ບັນທຶກການຕັ້ງຄ່າ' : 'Save Settings'}
               </button>
             )}
+          </div>
+
+          {/* Share Link / QR & Install Desktop / Windows App */}
+          <div className="rounded-xl border border-[#C7DFCE] bg-[#F4F9F5] p-4 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-white border border-[#C7DFCE] flex items-center justify-center text-[#14532D] shrink-0">
+                <Laptop className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-bold text-[#1A241E]">
+                  {lang === 'lo' ? 'ແຊລິ້ງຮ້ານ / QR ມືຖື & ຕິດຕັ້ງແອັບລົງ Windows' : 'Share Link / Mobile QR & Install Windows App'}
+                </div>
+                <p className="text-[11px] text-[#526056] mt-0.5">
+                  {lang === 'lo'
+                    ? 'ສ້າງ QR ໃຫ້ລູກຄ້າສະແກນສັ່ງອາຫານ-ຈອງໂຕະ ຫຼື ຕິດຕັ້ງໂປຣແກຣມ POS ລົງໜ້າຈໍ Windows.'
+                    : 'Generate customer QR links for ordering & booking, or install the standalone Windows desktop app.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShareQrOpen(true)}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#C7DFCE] bg-white text-xs font-semibold text-[#14532D] hover:bg-[#EAF7EE] cursor-pointer shadow-xs"
+              >
+                <QrCode className="w-4 h-4 shrink-0" />
+                <span>{lang === 'lo' ? 'ແຊລິ້ງ / QR ມືຖື' : 'Share Link / Mobile QR'}</span>
+              </button>
+              <PWAInstallButton
+                variant="sidebar"
+                className="!w-auto !px-4 !py-2.5 !text-xs !rounded-xl"
+              />
+            </div>
           </div>
         </form>
       )}
@@ -1253,7 +1337,16 @@ export function SettingsView() {
                 required
                 maxLength={120}
                 value={editingBranch.nameLo}
-                onChange={(e) => setEditingBranch({ ...editingBranch, nameLo: e.target.value })}
+                onChange={(e) => {
+                  const nextLo = e.target.value;
+                  const prevAutoEn = translateLaoToEnglish(editingBranch.nameLo);
+                  const shouldAuto = !editingBranch.name.trim() || editingBranch.name.trim() === prevAutoEn;
+                  setEditingBranch({
+                    ...editingBranch,
+                    nameLo: nextLo,
+                    name: shouldAuto ? translateLaoToEnglish(nextLo) : editingBranch.name,
+                  });
+                }}
                 className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
               />
             </div>
@@ -1266,7 +1359,16 @@ export function SettingsView() {
                 required
                 maxLength={120}
                 value={editingBranch.name}
-                onChange={(e) => setEditingBranch({ ...editingBranch, name: e.target.value })}
+                onChange={(e) => {
+                  const nextEn = e.target.value;
+                  const prevAutoLo = translateEnglishToLao(editingBranch.name);
+                  const shouldAuto = !editingBranch.nameLo.trim() || editingBranch.nameLo.trim() === prevAutoLo;
+                  setEditingBranch({
+                    ...editingBranch,
+                    name: nextEn,
+                    nameLo: shouldAuto ? translateEnglishToLao(nextEn) : editingBranch.nameLo,
+                  });
+                }}
                 className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
               />
             </div>
@@ -1716,6 +1818,8 @@ export function SettingsView() {
           );
         })()}
       </DraggableModal>
+
+      <ShareQrModal open={shareQrOpen} onClose={() => setShareQrOpen(false)} />
     </div>
   );
 }

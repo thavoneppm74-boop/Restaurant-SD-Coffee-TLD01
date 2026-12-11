@@ -111,6 +111,25 @@ import {
 import { buildAutoRecipeDraft } from '../utils/autoRecipe';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { playNewOrderSound, playOrderReadySound } from '../utils/soundAlerts';
+import { translateEnglishToLao, translateLaoToEnglish } from '../utils/laoTranslator';
+
+const LEGACY_BRAND_NAMES = new Set(['SabaiBistro & Café', 'ສະບາຍບິສໂທຣ & ຄາເຟ່', 'SabaiBistro', 'ສະບາຍບິສໂທຣ']);
+
+function normalizeBrandName(value: unknown): string {
+  const str = typeof value === 'string' ? value.trim() : '';
+  if (!str || LEGACY_BRAND_NAMES.has(str)) {
+    return DEFAULT_BUSINESS_SETTINGS.businessName;
+  }
+  return str;
+}
+
+function normalizeTagline(value: unknown): string {
+  const str = typeof value === 'string' ? value.trim() : '';
+  if (!str || str.includes('SabaiBistro') || str.includes('ສະບາຍບິສໂທຣ')) {
+    return DEFAULT_BUSINESS_SETTINGS.tagline || '';
+  }
+  return str;
+}
 
 export type AccessStatus = 'loading' | 'signed_out' | 'uninvited' | 'inactive' | 'ready';
 export type AppSurface = 'staff' | 'online_store';
@@ -135,7 +154,7 @@ export interface ConfirmRequest {
   danger?: boolean;
 }
 
-const BOOTSTRAP_OWNER_EMAIL = 'thaprovcoor@gmail.com';
+const BOOTSTRAP_OWNER_EMAIL = 'msstoulidarestaucoffeeshop@gmail.com';
 const OFFLINE_QUEUE_KEY = 'sabaibistro_offline_pos_queue_v1';
 const SEEDED_FLAG_KEY = 'sabaibistro_seeded_v2';
 const SOUND_MUTE_NEW_KEY = 'sabaibistro_mute_new_order_v1';
@@ -892,9 +911,9 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             const rawSounds = (d.soundAlerts || {}) as Partial<{ newOrderEnabled: boolean; readyOrderEnabled: boolean }>;
             setSettings({
               id: snap.id,
-              businessName: d.businessName || DEFAULT_BUSINESS_SETTINGS.businessName,
-              businessNameLo: d.businessNameLo || DEFAULT_BUSINESS_SETTINGS.businessNameLo,
-              tagline: d.tagline || DEFAULT_BUSINESS_SETTINGS.tagline,
+              businessName: normalizeBrandName(d.businessName),
+              businessNameLo: normalizeBrandName(d.businessNameLo),
+              tagline: normalizeTagline(d.tagline),
               baseCurrency: d.baseCurrency || 'LAK',
               exchangeRates: d.exchangeRates || DEFAULT_BUSINESS_SETTINGS.exchangeRates,
               taxRate: Number(d.taxRate ?? 7),
@@ -1527,6 +1546,24 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
               }
             }
           }
+        } else if (isBootstrap) {
+          const existing = snap.data() as Partial<UserProfile>;
+          if (
+            existing.role !== 'owner' ||
+            existing.branchId !== 'all' ||
+            !existing.isActive ||
+            !existing.permissions?.settings?.edit ||
+            !existing.permissions?.employees?.delete
+          ) {
+            await updateDoc(userRef, {
+              role: 'owner',
+              branchId: 'all',
+              isActive: true,
+              permissions: ROLE_DEFAULT_PERMISSIONS.owner,
+              updatedAt: serverTimestamp(),
+            });
+            snap = await getDoc(userRef);
+          }
         }
 
         if (!snap.exists()) {
@@ -1536,10 +1573,35 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         }
 
         const data = snap.data() as UserProfile;
-        if (!data.isActive) {
+        if (!data.isActive && !isBootstrap) {
           setUserProfile(data);
           setAccessStatus('inactive');
           return;
+        }
+
+        // Auto-migrate legacy brand name in Firestore once when an owner logs in
+        if (isBootstrap || data.role === 'owner') {
+          try {
+            const cfgRef = doc(db, 'businessSettings', 'main');
+            const cfgSnap = await getDoc(cfgRef);
+            if (cfgSnap.exists()) {
+              const cfgData = cfgSnap.data();
+              const needsNameFix =
+                LEGACY_BRAND_NAMES.has(String(cfgData.businessName || '').trim()) ||
+                LEGACY_BRAND_NAMES.has(String(cfgData.businessNameLo || '').trim()) ||
+                String(cfgData.tagline || '').includes('SabaiBistro');
+              if (needsNameFix) {
+                await updateDoc(cfgRef, {
+                  businessName: normalizeBrandName(cfgData.businessName),
+                  businessNameLo: normalizeBrandName(cfgData.businessNameLo),
+                  tagline: normalizeTagline(cfgData.tagline),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+          } catch {
+            // non-critical brand migration
+          }
         }
 
         setUserProfile(data);
@@ -2076,8 +2138,8 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       const code = String(branch.code || '').trim().slice(0, 32);
       const rawName = String(branch.name || '').trim().slice(0, 120);
       const rawNameLo = String(branch.nameLo || '').trim().slice(0, 120);
-      const name = rawName || rawNameLo;
-      const nameLo = rawNameLo || rawName;
+      const name = (rawName || translateLaoToEnglish(rawNameLo)).slice(0, 120);
+      const nameLo = (rawNameLo || translateEnglishToLao(rawName)).slice(0, 120);
       if (!code || !name || !nameLo) {
         showToast(
           lang === 'lo' ? 'ກະລຸນາປ້ອນລະຫັດ ແລະ ຊື່ສາຂາໃຫ້ຄົບ' : 'Please provide branch code and names',
@@ -2123,6 +2185,9 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       if (!auth.currentUser) return;
       const cleanEmail = invite.email.trim().toLowerCase();
       const key = emailToInviteKey(cleanEmail);
+      const effectiveBranch = invite.role === 'owner' ? 'all' : invite.branchId;
+      const effectivePermissions =
+        invite.role === 'owner' ? ROLE_DEFAULT_PERMISSIONS.owner : invite.permissions;
       try {
         const ref = doc(db, 'staffInvites', key);
         const snap = await getDoc(ref);
@@ -2130,9 +2195,9 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
           await updateDoc(ref, {
             displayName: invite.displayName,
             role: invite.role,
-            branchId: invite.branchId,
+            branchId: effectiveBranch,
             isActive: invite.isActive,
-            permissions: invite.permissions,
+            permissions: effectivePermissions,
             updatedAt: serverTimestamp(),
           });
         } else {
@@ -2140,9 +2205,9 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             email: cleanEmail,
             displayName: invite.displayName,
             role: invite.role,
-            branchId: invite.branchId,
+            branchId: effectiveBranch,
             isActive: invite.isActive,
-            permissions: invite.permissions,
+            permissions: effectivePermissions,
             createdByUid: auth.currentUser.uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -2151,7 +2216,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         if (previousInviteId && previousInviteId !== key) {
           await deleteDoc(doc(db, 'staffInvites', previousInviteId));
         }
-        await logAudit(invite.branchId, 'SAVE_INVITE', 'staffInvites', key, `${cleanEmail} -> ${invite.role}`);
+        await logAudit(effectiveBranch, 'SAVE_INVITE', 'staffInvites', key, `${cleanEmail} -> ${invite.role}`);
         showToast(lang === 'lo' ? 'ບັນທຶກສິດພະນັກງານສຳເລັດ' : 'Staff invitation saved', 'success');
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `staffInvites/${key}`);
@@ -2175,12 +2240,20 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
 
   const updateUserProfileAdmin = useCallback(
     async (uid: string, patch: Partial<UserProfile>) => {
+      const normalizedPatch: Partial<UserProfile> =
+        patch.role === 'owner'
+          ? {
+              ...patch,
+              branchId: 'all',
+              permissions: ROLE_DEFAULT_PERMISSIONS.owner,
+            }
+          : patch;
       try {
         await updateDoc(doc(db, 'users', uid), {
-          ...stripUndefined(patch),
+          ...stripUndefined(normalizedPatch),
           updatedAt: serverTimestamp(),
         });
-        await logAudit(patch.branchId || 'all', 'UPDATE_USER_ROLE', 'users', uid, JSON.stringify(patch));
+        await logAudit(normalizedPatch.branchId || 'all', 'UPDATE_USER_ROLE', 'users', uid, JSON.stringify(normalizedPatch));
         showToast(lang === 'lo' ? 'ອັບເດດສິດຜູ້ໃຊ້ສຳເລັດ' : 'User permissions updated', 'success');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
@@ -2223,9 +2296,11 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       try {
         const ref = doc(db, 'categories', cat.id);
         const snap = await getDoc(ref);
+        const rawEn = String(cat.name || '').trim();
+        const rawLo = String(cat.nameLo || '').trim();
         const payload = {
-          name: cat.name,
-          nameLo: cat.nameLo,
+          name: rawEn || translateLaoToEnglish(rawLo),
+          nameLo: rawLo || translateEnglishToLao(rawEn),
           sortOrder: Number(cat.sortOrder),
           isActive: cat.isActive,
           updatedAt: serverTimestamp(),
@@ -2245,12 +2320,23 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       try {
         const ref = doc(db, 'modifierGroups', grp.id);
         const snap = await getDoc(ref);
+        const rawEn = String(grp.name || '').trim();
+        const rawLo = String(grp.nameLo || '').trim();
+        const normalizedOptions = (grp.options || []).map((opt) => {
+          const oEn = String(opt.name || '').trim();
+          const oLo = String(opt.nameLo || '').trim();
+          return {
+            ...opt,
+            name: oEn || translateLaoToEnglish(oLo),
+            nameLo: oLo || translateEnglishToLao(oEn),
+          };
+        });
         const payload = {
-          name: grp.name,
-          nameLo: grp.nameLo,
+          name: rawEn || translateLaoToEnglish(rawLo),
+          nameLo: rawLo || translateEnglishToLao(rawEn),
           required: grp.required,
           multiSelect: grp.multiSelect,
-          options: grp.options,
+          options: normalizedOptions,
           updatedAt: serverTimestamp(),
         };
         if (snap.exists()) await updateDoc(ref, payload);
@@ -2306,10 +2392,12 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             ? autoDraft.totalCost
             : Number(prod.cost);
 
+        const rawNameEn = String(prod.name || '').trim();
+        const rawNameLo = String(prod.nameLo || '').trim();
         const payload = stripUndefined({
           sku: prod.sku,
-          name: prod.name,
-          nameLo: prod.nameLo,
+          name: rawNameEn || translateLaoToEnglish(rawNameLo, products),
+          nameLo: rawNameLo || translateEnglishToLao(rawNameEn, products),
           description: prod.description || '',
           categoryId: prod.categoryId,
           station: prod.station,
@@ -2514,10 +2602,12 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       try {
         const ref = doc(db, 'promotions', promo.id);
         const snap = await getDoc(ref);
+        const rawEn = String(promo.name || '').trim();
+        const rawLo = String(promo.nameLo || '').trim();
         const payload = stripUndefined({
           code: promo.code.trim().toUpperCase().slice(0, 40),
-          name: (promo.name || promo.nameLo).trim().slice(0, 120),
-          nameLo: (promo.nameLo || promo.name).trim().slice(0, 120),
+          name: (rawEn || translateLaoToEnglish(rawLo)).slice(0, 120),
+          nameLo: (rawLo || translateEnglishToLao(rawEn)).slice(0, 120),
           description: (promo.description || '').trim().slice(0, 300),
           discountType: promo.discountType,
           discountValue: Math.max(0, Number(promo.discountValue) || 0),
@@ -2559,10 +2649,12 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       try {
         const ref = doc(db, 'ingredients', ing.id);
         const snap = await getDoc(ref);
+        const rawEn = String(ing.name || '').trim();
+        const rawLo = String(ing.nameLo || '').trim();
         const payload = stripUndefined({
           sku: ing.sku,
-          name: ing.name,
-          nameLo: ing.nameLo,
+          name: rawEn || translateLaoToEnglish(rawLo, ingredients),
+          nameLo: rawLo || translateEnglishToLao(rawEn, ingredients),
           category: ing.category || 'General',
           baseUnit: ing.baseUnit,
           purchaseUnit: ing.purchaseUnit,
@@ -7126,10 +7218,12 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       try {
         const ref = doc(db, 'accounts', acc.id);
         const snap = await getDoc(ref);
+        const rawEn = String(acc.name || '').trim();
+        const rawLo = String(acc.nameLo || '').trim();
         const payload = {
           branchId: acc.branchId,
-          name: acc.name,
-          nameLo: acc.nameLo,
+          name: rawEn || translateLaoToEnglish(rawLo),
+          nameLo: rawLo || translateEnglishToLao(rawEn),
           type: acc.type,
           currency: acc.currency,
           initialBalance: Number(acc.initialBalance ?? acc.balance),

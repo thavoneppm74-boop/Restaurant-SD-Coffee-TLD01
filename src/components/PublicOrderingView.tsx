@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { doc, onSnapshot, type Timestamp } from 'firebase/firestore';
+import QRCode from 'qrcode';
 import {
   AlertTriangle,
   ArrowDown,
@@ -8,6 +9,8 @@ import {
   CheckCircle2,
   Clock,
   Coffee,
+  Copy,
+  Download,
   ExternalLink,
   LayoutDashboard,
   ListChecks,
@@ -15,9 +18,11 @@ import {
   Minus,
   Phone,
   Plus,
+  QrCode,
   Search,
   ShoppingBag,
   SlidersHorizontal,
+  Smartphone,
   Trash2,
   Truck,
   User,
@@ -193,7 +198,61 @@ export function PublicOrderingView() {
   const [myReservationsMap, setMyReservationsMap] = useState<Record<string, TableReservation>>({});
 
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [showBookingQrModal, setShowBookingQrModal] = useState(false);
+  const [bookingQrDataUrl, setBookingQrDataUrl] = useState('');
+  const [qrCopied, setQrCopied] = useState(false);
   const headerScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const bookingUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      const url = new URL(window.location.href);
+      url.search = '?order=1';
+      url.hash = '#tables';
+      return url.toString();
+    } catch {
+      return `${window.location.origin}/?order=1#tables`;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!bookingUrl) return;
+    let active = true;
+    QRCode.toDataURL(bookingUrl, {
+      width: 240,
+      margin: 2,
+      color: { dark: '#14532D', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (active) setBookingQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setBookingQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [bookingUrl]);
+
+  const handleCopyBookingLink = async () => {
+    if (!bookingUrl) return;
+    try {
+      await navigator.clipboard.writeText(bookingUrl);
+      setQrCopied(true);
+      showToast(lang === 'lo' ? 'ສຳເນົາລິ້ງຈອງໂຕະມືຖືສຳເລັດ' : 'Mobile booking link copied', 'success');
+      window.setTimeout(() => setQrCopied(false), 2000);
+    } catch {
+      showToast(lang === 'lo' ? 'ບໍ່ສາມາດສຳເນົາລິ້ງໄດ້' : 'Could not copy link', 'error');
+    }
+  };
+
+  const handleDownloadBookingQr = () => {
+    if (!bookingQrDataUrl) return;
+    const a = document.createElement('a');
+    a.href = bookingQrDataUrl;
+    a.download = 'restaurant-sd-coffee-tld-booking-qr.png';
+    a.click();
+  };
 
   useEffect(() => {
     setHeroImgFailed(false);
@@ -972,7 +1031,7 @@ export function PublicOrderingView() {
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <a
-                href="https://console.firebase.google.com/project/restaurant-and-cafe-system/firestore/databases/ai-studio-3b61c47c-7f41-4599-8532-a56c4e7df6a8/data?openUpgradeDialog=true"
+                href="https://console.firebase.google.com/project/restau-coffees-shop-tld/firestore/databases/ai-studio-restaurantsdcoff-1825d265-b3bd-42bf-9c04-5b29787afeac/data?openUpgradeDialog=true"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-700 text-white text-[11px] font-bold hover:bg-amber-800"
@@ -1036,6 +1095,14 @@ export function PublicOrderingView() {
               >
                 <Calendar className="w-3.5 h-3.5 text-[#14532D]" />
                 <span>{lang === 'lo' ? 'ກວດໂຕະຫວ່າງ & ຈອງໂຕະ' : 'Check & Reserve Table'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBookingQrModal(true)}
+                className="px-3 py-1.5 lg:px-4 lg:py-2 rounded-xl bg-emerald-100 hover:bg-emerald-200 text-[#14532D] text-[11px] lg:text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>{lang === 'lo' ? 'QR ມືຖືຈອງໂຕະ' : 'Mobile Booking QR'}</span>
               </button>
               <button
                 type="button"
@@ -1401,6 +1468,62 @@ export function PublicOrderingView() {
                 </span>
               </div>
             </div>
+
+            {/* Scannable Mobile Booking QR Card */}
+            {bookingQrDataUrl && (
+              <div className="rounded-xl border border-[#C7DFCE] bg-[#F4F9F5] p-3 lg:p-4 flex flex-col sm:flex-row items-center justify-between gap-3.5">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowBookingQrModal(true)}
+                    title={lang === 'lo' ? 'ກົດເພື່ອຂະຫຍາຍ QR Code' : 'Click to enlarge QR Code'}
+                    className="bg-white p-1.5 rounded-xl border border-[#C7DFCE] shadow-xs shrink-0 cursor-pointer hover:border-[#14532D]"
+                  >
+                    <img
+                      src={bookingQrDataUrl}
+                      alt="Mobile Table Booking QR"
+                      className="w-20 h-20 sm:w-24 sm:h-24 rounded-lg"
+                    />
+                  </button>
+                  <div className="min-w-0 space-y-1">
+                    <div className="text-xs lg:text-sm font-bold text-[#14532D] flex items-center gap-1.5">
+                      <Smartphone className="w-4 h-4 shrink-0" />
+                      <span>
+                        {lang === 'lo'
+                          ? 'ສະແກນ QR ດ້ວຍໂທລະສັບເພື່ອຈອງໂຕະ & ສັ່ງອາຫານອອນລາຍ'
+                          : 'Scan QR with Your Phone to Reserve & Order Online'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#526056]">
+                      {lang === 'lo'
+                        ? 'ເປີດກ້ອງມືຖືສະແກນ QR ນີ້ເພື່ອເຂົ້າໜ້າຈອງໂຕະອອນລາຍທັນທີ ຫຼື ດາວໂຫຼດ QR ໄປຕິດໜ້າຮ້ານ.'
+                        : 'Scan with any mobile camera to open this reservation page directly, or download for table signage.'}
+                    </p>
+                    <div className="text-[10.5px] font-mono-num text-[#1A241E] bg-white border border-[#E5DFD3] rounded-lg px-2 py-1 truncate max-w-md">
+                      {bookingUrl}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap sm:flex-col gap-1.5 shrink-0 w-full sm:w-auto justify-end">
+                  <button
+                    type="button"
+                    onClick={handleCopyBookingLink}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#C7DFCE] text-[11px] font-bold text-[#14532D] hover:bg-[#EAF7EE] cursor-pointer whitespace-nowrap"
+                  >
+                    {qrCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{qrCopied ? (lang === 'lo' ? 'ສຳເນົາແລ້ວ' : 'Copied') : lang === 'lo' ? 'ສຳເນົາລິ້ງ' : 'Copy Link'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadBookingQr}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14532D] text-white text-[11px] font-bold hover:bg-[#166534] cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{lang === 'lo' ? 'ດາວໂຫຼດ QR' : 'Download QR'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Zone & Date Checker Filters */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -2445,6 +2568,62 @@ export function PublicOrderingView() {
                   : 'Confirm Table Reservation'}
             </button>
           </form>
+        </div>
+      )}
+
+      {/* Mobile Booking QR Modal */}
+      {showBookingQrModal && (
+        <div className="fixed inset-0 z-[75] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E5DFD3] rounded-2xl w-full max-w-sm p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2 border-b border-[#E5DFD3] pb-3">
+              <div className="flex items-center gap-2">
+                <QrCode className="w-5 h-5 text-[#14532D]" />
+                <h3 className="text-sm font-bold text-[#1A241E]">
+                  {lang === 'lo' ? 'QR ມືຖືສຳລັບຈອງໂຕະອອນລາຍ' : 'Mobile Table Booking QR'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBookingQrModal(false)}
+                className="p-1.5 rounded-lg text-[#526056] hover:bg-[#FAF7F2] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex flex-col items-center text-center space-y-3">
+              {bookingQrDataUrl && (
+                <div className="bg-white p-3 rounded-2xl border border-[#C7DFCE] shadow-xs">
+                  <img src={bookingQrDataUrl} alt="Mobile Table Booking QR Code" className="w-52 h-52" />
+                </div>
+              )}
+              <p className="text-xs text-[#526056]">
+                {lang === 'lo'
+                  ? 'ໃຊ້ກ້ອງໂທລະສັບສະແກນ QR Code ນີ້ເພື່ອເປີດໜ້າຈອງໂຕະ & ສັ່ງອາຫານອອນລາຍ'
+                  : 'Scan with a phone camera to open the online table booking & ordering page'}
+              </p>
+              <div className="w-full text-[11px] font-mono-num bg-[#FAF7F2] border border-[#E5DFD3] rounded-lg px-2.5 py-1.5 truncate text-[#1A241E]">
+                {bookingUrl}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleCopyBookingLink}
+                className="h-10 rounded-xl border border-[#C7DFCE] bg-white text-xs font-bold text-[#14532D] hover:bg-[#EAF7EE] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {qrCopied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{qrCopied ? (lang === 'lo' ? 'ສຳເນົາແລ້ວ' : 'Copied') : lang === 'lo' ? 'ສຳເນົາລິ້ງ' : 'Copy Link'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadBookingQr}
+                className="h-10 rounded-xl bg-[#14532D] text-white text-xs font-bold hover:bg-[#166534] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>{lang === 'lo' ? 'ດາວໂຫຼດ QR' : 'Download PNG'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

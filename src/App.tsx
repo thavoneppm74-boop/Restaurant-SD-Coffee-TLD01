@@ -24,7 +24,12 @@ import { NAV_ITEMS } from './constants/i18n';
 import { CafeProvider, useCafe } from './context/CafeContext';
 
 function AppContent() {
-  const { accessStatus, activeView, appSurface, can, setActiveView, lang } = useCafe();
+  const { accessStatus, activeView, appSurface, can, setActiveView, lang, settings } = useCafe();
+
+  useEffect(() => {
+    const title = (lang === 'lo' ? settings.businessNameLo || settings.businessName : settings.businessName) || 'Restaurant and SD Coffee TLD';
+    document.title = title;
+  }, [lang, settings.businessName, settings.businessNameLo]);
 
   useEffect(() => {
     if (accessStatus === 'ready' && !can(activeView, 'view')) {

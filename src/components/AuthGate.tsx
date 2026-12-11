@@ -203,7 +203,7 @@ export function AuthGate() {
                 </div>
                 <div>
                   <a
-                    href="https://console.firebase.google.com/project/restaurant-and-cafe-system/authentication/settings"
+                    href="https://console.firebase.google.com/project/restau-coffees-shop-tld/authentication/settings"
                     target="_blank"
                     rel="noreferrer"
                     className="inline-block font-bold underline text-[#14532D] hover:text-[#166534]"
@@ -213,8 +213,8 @@ export function AuthGate() {
                 </div>
                 <div>
                   {lang === 'lo'
-                    ? '2. ຫຼື ເປີດຜ່ານລິ້ງຖາວອນ https://restaurant-and-cafe-system.web.app (ຫຼັງຈາກ Download ZIP ແລະ ກົດ Install-Restaurant-and-SD-Coffee-TLD.bat ແລ້ວ).'
-                    : '2. Or open https://restaurant-and-cafe-system.web.app after running Install-Restaurant-and-SD-Coffee-TLD.bat.'}
+                    ? '2. ຫຼື ເປີດຜ່ານລິ້ງຖາວອນ https://restau-coffees-shop-tld.web.app (ຫຼັງຈາກ Download ZIP ແລະ ກົດ Install-Restaurant-and-SD-Coffee-TLD.bat ແລ້ວ).'
+                    : '2. Or open https://restau-coffees-shop-tld.web.app after running Install-Restaurant-and-SD-Coffee-TLD.bat.'}
                 </div>
               </div>
             )}

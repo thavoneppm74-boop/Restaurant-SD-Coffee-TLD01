@@ -5,7 +5,7 @@ import { useCafe } from '../context/CafeContext';
 
 type ShareMode = 'customer' | 'staff';
 
-const PERMANENT_HOSTING_URL = 'https://restaurant-and-cafe-system.web.app';
+const PERMANENT_HOSTING_URL = 'https://restau-coffees-shop-tld.web.app';
 
 export function ShareQrModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { lang, settings, showToast } = useCafe();

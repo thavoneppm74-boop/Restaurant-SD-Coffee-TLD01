@@ -3,8 +3,8 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 title Restaurant and SD Coffee TLD - Auto Deploy ^& Desktop App Installer
 
-set "PROJECT_ID=restaurant-and-cafe-system"
-set "APP_URL=https://restaurant-and-cafe-system.web.app"
+set "PROJECT_ID=restau-coffees-shop-tld"
+set "APP_URL=https://restau-coffees-shop-tld.web.app"
 
 echo ============================================================
 echo   Restaurant and SD Coffee TLD - Auto Firebase Hosting ^& Desktop Icon
@@ -112,7 +112,7 @@ if "%HAS_PROJECT%"=="0" (
   echo.
   echo [INFO] Current Firebase CLI account does not have access to %PROJECT_ID%.
   echo Clearing previous Firebase CLI login and opening browser...
-  echo ^>^>^> PLEASE SIGN IN WITH: thaprovcoor@gmail.com ^<^<^<
+  echo ^>^>^> PLEASE SIGN IN WITH: msstoulidarestaucoffeeshop@gmail.com ^<^<^<
   call %FB_CMD% logout >nul 2>&1
   call %FB_CMD% login
   if errorlevel 1 (
@@ -155,7 +155,7 @@ if exist "%~dp0public\favicon.ico" (
   copy /Y "%~dp0favicon.ico" "%ICON_DIR%\app.ico" >nul
 )
 
-set "ALT_URL=https://restaurant-and-cafe-system.firebaseapp.com"
+set "ALT_URL=https://restau-coffees-shop-tld.firebaseapp.com"
 set "OPEN_MODE=web"
 set "FINAL_URL=%APP_URL%"
 

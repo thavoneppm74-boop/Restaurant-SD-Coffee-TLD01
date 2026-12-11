@@ -20,20 +20,20 @@ import type {
 
 export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, PermissionsMap> = {
   owner: {
-    dashboard: { view: true, approve: true },
+    dashboard: { view: true, create: true, edit: true, approve: true, delete: true },
     pos: { view: true, create: true, edit: true, approve: true, delete: true },
-    tables: { view: true, create: true, edit: true, delete: true },
-    kds: { view: true, edit: true },
-    online_orders: { view: true, edit: true, approve: true },
+    tables: { view: true, create: true, edit: true, approve: true, delete: true },
+    kds: { view: true, create: true, edit: true, approve: true, delete: true },
+    online_orders: { view: true, create: true, edit: true, approve: true, delete: true },
     finance: { view: true, create: true, edit: true, approve: true, delete: true },
-    menu: { view: true, create: true, edit: true, delete: true },
-    recipes: { view: true, create: true, edit: true, delete: true },
-    inventory: { view: true, create: true, edit: true, delete: true },
+    menu: { view: true, create: true, edit: true, approve: true, delete: true },
+    recipes: { view: true, create: true, edit: true, approve: true, delete: true },
+    inventory: { view: true, create: true, edit: true, approve: true, delete: true },
     purchasing: { view: true, create: true, edit: true, approve: true, delete: true },
     employees: { view: true, create: true, edit: true, approve: true, delete: true },
-    members: { view: true, create: true, edit: true, delete: true },
-    reports: { view: true },
-    settings: { view: true, edit: true, delete: true },
+    members: { view: true, create: true, edit: true, approve: true, delete: true },
+    reports: { view: true, create: true, edit: true, approve: true, delete: true },
+    settings: { view: true, create: true, edit: true, approve: true, delete: true },
   },
   manager: {
     dashboard: { view: true },
@@ -150,9 +150,9 @@ export const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
 };
 
 export const DEFAULT_BUSINESS_SETTINGS: Omit<BusinessSettings, 'id' | 'updatedByUid'> = {
-  businessName: 'SabaiBistro & Café',
-  businessNameLo: 'ສະບາຍບິສໂທຣ & ຄາເຟ່',
-  tagline: 'Artisanal Lao Bistro & Specialty Coffee Roasters',
+  businessName: 'Restaurant and SD Coffee TLD',
+  businessNameLo: 'Restaurant and SD Coffee TLD',
+  tagline: 'Restaurant and SD Coffee TLD — Specialty Coffee & Artisanal Cuisine',
   baseCurrency: 'LAK',
   exchangeRates: {
     LAK: 1,

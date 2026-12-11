@@ -169,7 +169,7 @@ export function ReportsView() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `sabaibistro-sales-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `restaurant-sd-coffee-tld-sales-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };

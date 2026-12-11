@@ -1596,12 +1596,14 @@ export function TablesView() {
                 placeholder="ໂຕະ 1B"
                 onChange={(e) => {
                   const val = e.target.value;
+                  const prevAutoEn = autoTranslateTableName(editingTable.nameLo || '', 'en');
+                  const shouldAuto = autoNameEn || !editingTable.name.trim() || editingTable.name.trim() === prevAutoEn;
                   setEditingTable((prev) =>
                     prev
                       ? {
                           ...prev,
                           nameLo: val,
-                          name: autoNameEn ? autoTranslateTableName(val, 'en') : prev.name,
+                          name: shouldAuto ? autoTranslateTableName(val, 'en') : prev.name,
                         }
                       : prev,
                   );
@@ -1620,6 +1622,8 @@ export function TablesView() {
                 placeholder="Table 1B"
                 onChange={(e) => {
                   const val = e.target.value;
+                  const prevAutoLo = autoTranslateTableName(editingTable.name || '', 'lo');
+                  const shouldAutoLo = !(editingTable.nameLo || '').trim() || (editingTable.nameLo || '').trim() === prevAutoLo;
                   if (!val.trim()) {
                     setAutoNameEn(true);
                     setEditingTable((prev) =>
@@ -1627,7 +1631,15 @@ export function TablesView() {
                     );
                   } else {
                     setAutoNameEn(false);
-                    setEditingTable((prev) => (prev ? { ...prev, name: val } : prev));
+                    setEditingTable((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            name: val,
+                            nameLo: shouldAutoLo ? autoTranslateTableName(val, 'lo') : prev.nameLo,
+                          }
+                        : prev,
+                    );
                   }
                 }}
                 className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2]/60 text-sm mt-1"
@@ -1676,12 +1688,14 @@ export function TablesView() {
                 placeholder="ໂຊນໃນຮ້ານ (ຫ້ອງແອ)"
                 onChange={(e) => {
                   const val = e.target.value;
+                  const prevAutoEn = autoTranslateTableZone(editingTable.zoneLo || '', 'en');
+                  const shouldAuto = autoZoneEn || !editingTable.zone.trim() || editingTable.zone.trim() === prevAutoEn;
                   setEditingTable((prev) =>
                     prev
                       ? {
                           ...prev,
                           zoneLo: val,
-                          zone: autoZoneEn ? autoTranslateTableZone(val, 'en') : prev.zone,
+                          zone: shouldAuto ? autoTranslateTableZone(val, 'en') : prev.zone,
                         }
                       : prev,
                   );
@@ -1700,6 +1714,8 @@ export function TablesView() {
                 placeholder="Indoor Café"
                 onChange={(e) => {
                   const val = e.target.value;
+                  const prevAutoLo = autoTranslateTableZone(editingTable.zone || '', 'lo');
+                  const shouldAutoLo = !(editingTable.zoneLo || '').trim() || (editingTable.zoneLo || '').trim() === prevAutoLo;
                   if (!val.trim()) {
                     setAutoZoneEn(true);
                     setEditingTable((prev) =>
@@ -1707,7 +1723,15 @@ export function TablesView() {
                     );
                   } else {
                     setAutoZoneEn(false);
-                    setEditingTable((prev) => (prev ? { ...prev, zone: val } : prev));
+                    setEditingTable((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            zone: val,
+                            zoneLo: shouldAutoLo ? autoTranslateTableZone(val, 'lo') : prev.zoneLo,
+                          }
+                        : prev,
+                    );
                   }
                 }}
                 className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2]/60 text-sm mt-1"

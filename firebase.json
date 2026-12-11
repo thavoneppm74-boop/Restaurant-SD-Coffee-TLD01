@@ -70,7 +70,7 @@
     ]
   },
   "firestore": {
-    "database": "ai-studio-3b61c47c-7f41-4599-8532-a56c4e7df6a8",
+    "database": "ai-studio-restaurantsdcoff-1825d265-b3bd-42bf-9c04-5b29787afeac",
     "rules": "firestore.rules"
   }
 }

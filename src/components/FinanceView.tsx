@@ -14,6 +14,7 @@ import { formatFirestoreErrorMessage } from '../lib/firebase';
 import type { Account, CashShift, CurrencyCode, Expense, ExpenseCategory, Order, Payment } from '../types/cafe';
 import { convertCurrency, formatDateDMY, formatDateTime, formatMoney, makeId, toLocalYMD } from '../utils/cafeMath';
 import { buildCsvContent, downloadCsvFile } from '../utils/csvHelper';
+import { translateEnglishToLao, translateLaoToEnglish } from '../utils/laoTranslator';
 import { DraggableModal } from './DraggableModal';
 import { FormattedNumberInput } from './FormattedNumberInput';
 import { PinVerifyModal } from './PinVerifyModal';
@@ -1639,7 +1640,16 @@ export function FinanceView() {
                 type="text"
                 required
                 value={editingAcc.nameLo}
-                onChange={(e) => setEditingAcc({ ...editingAcc, nameLo: e.target.value })}
+                onChange={(e) => {
+                  const nextLo = e.target.value;
+                  const prevAutoEn = translateLaoToEnglish(editingAcc.nameLo);
+                  const shouldAutoEn = !editingAcc.name.trim() || editingAcc.name.trim() === prevAutoEn;
+                  setEditingAcc({
+                    ...editingAcc,
+                    nameLo: nextLo,
+                    name: shouldAutoEn ? translateLaoToEnglish(nextLo) : editingAcc.name,
+                  });
+                }}
                 className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
               />
             </div>
@@ -1651,7 +1661,16 @@ export function FinanceView() {
                 type="text"
                 required
                 value={editingAcc.name}
-                onChange={(e) => setEditingAcc({ ...editingAcc, name: e.target.value })}
+                onChange={(e) => {
+                  const nextEn = e.target.value;
+                  const prevAutoLo = translateEnglishToLao(editingAcc.name);
+                  const shouldAutoLo = !editingAcc.nameLo.trim() || editingAcc.nameLo.trim() === prevAutoLo;
+                  setEditingAcc({
+                    ...editingAcc,
+                    name: nextEn,
+                    nameLo: shouldAutoLo ? translateEnglishToLao(nextEn) : editingAcc.nameLo,
+                  });
+                }}
                 className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
               />
             </div>

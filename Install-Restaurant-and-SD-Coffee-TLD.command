@@ -2,8 +2,8 @@
 set -e
 cd "$(dirname "$0")"
 
-PROJECT_ID="restaurant-and-cafe-system"
-APP_URL="https://restaurant-and-cafe-system.web.app"
+PROJECT_ID="restau-coffees-shop-tld"
+APP_URL="https://restau-coffees-shop-tld.web.app"
 
 echo "============================================================"
 echo "  Restaurant and SD Coffee TLD - Auto Firebase Hosting & Desktop Icon"
@@ -41,7 +41,7 @@ else
 fi
 
 if ! $FB_CMD projects:list 2>/dev/null | grep -q "$PROJECT_ID"; then
-  echo "[INFO] Signing in with the Google account that owns $PROJECT_ID (thaprovcoor@gmail.com)..."
+  echo "[INFO] Signing in with the Google account that owns $PROJECT_ID (msstoulidarestaucoffeeshop@gmail.com)..."
   $FB_CMD logout >/dev/null 2>&1 || true
   $FB_CMD login
 fi
@@ -57,7 +57,7 @@ cat > "$HOME/Desktop/Restaurant and SD Coffee TLD.webloc" << 'EOF'
 <plist version="1.0">
 <dict>
   <key>URL</key>
-  <string>https://restaurant-and-cafe-system.web.app</string>
+  <string>https://restau-coffees-shop-tld.web.app</string>
 </dict>
 </plist>
 EOF

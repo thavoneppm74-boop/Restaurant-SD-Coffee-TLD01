@@ -18,7 +18,7 @@ import { useCafe } from '../context/CafeContext';
 import type { Ingredient, StockMovementType } from '../types/cafe';
 import { formatDateDMY, formatMoney, makeId, toLocalYMD } from '../utils/cafeMath';
 import { buildCsvContent, downloadCsvFile, parseCsvNumber, parseCsvObjects } from '../utils/csvHelper';
-import { translateLaoToEnglish } from '../utils/laoTranslator';
+import { translateEnglishToLao, translateLaoToEnglish } from '../utils/laoTranslator';
 import { DraggableModal } from './DraggableModal';
 import { FormattedNumberInput } from './FormattedNumberInput';
 
@@ -227,7 +227,7 @@ export function InventoryView() {
     });
     const csv = buildCsvContent(headers, rows);
     const ymd = new Date().toISOString().slice(0, 10);
-    downloadCsvFile(`sabaibistro_inventory_${ymd}.csv`, csv);
+    downloadCsvFile(`restaurant_sd_coffee_tld_inventory_${ymd}.csv`, csv);
     showToast(
       lang === 'lo' ? `ສົ່ງອອກ CSV ວັດຖຸດິບ ${rows.length} ລາຍການສຳເລັດ` : `Exported ${rows.length} ingredients`,
       'success',
@@ -708,7 +708,16 @@ export function InventoryView() {
                   type="text"
                   required
                   value={editingIng.nameLo}
-                  onChange={(e) => setEditingIng({ ...editingIng, nameLo: e.target.value })}
+                  onChange={(e) => {
+                    const nextLo = e.target.value;
+                    const prevAutoEn = translateLaoToEnglish(editingIng.nameLo, ingredients);
+                    const shouldAutoEn = !editingIng.name.trim() || editingIng.name.trim() === prevAutoEn;
+                    setEditingIng({
+                      ...editingIng,
+                      nameLo: nextLo,
+                      name: shouldAutoEn ? translateLaoToEnglish(nextLo, ingredients) : editingIng.name,
+                    });
+                  }}
                   className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
                 />
               </div>
@@ -720,7 +729,16 @@ export function InventoryView() {
                   type="text"
                   required
                   value={editingIng.name}
-                  onChange={(e) => setEditingIng({ ...editingIng, name: e.target.value })}
+                  onChange={(e) => {
+                    const nextEn = e.target.value;
+                    const prevAutoLo = translateEnglishToLao(editingIng.name, ingredients);
+                    const shouldAutoLo = !editingIng.nameLo.trim() || editingIng.nameLo.trim() === prevAutoLo;
+                    setEditingIng({
+                      ...editingIng,
+                      name: nextEn,
+                      nameLo: shouldAutoLo ? translateEnglishToLao(nextEn, ingredients) : editingIng.nameLo,
+                    });
+                  }}
                   className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
                 />
               </div>

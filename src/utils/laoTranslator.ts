@@ -1,6 +1,11 @@
-// Deterministic, instant Lao-to-English translator & transliterator for Café & Restaurant menu items, categories, and modifiers.
+// Deterministic, instant bidirectional Lao <-> English translator for Café, Restaurant, Inventory, Accounts, Branches, and Promotions.
 
 const EXACT_PHRASES: Record<string, string> = {
+  // Brand & Business
+  'ຮ້ານອາຫານ ແລະ ກາເຟ': 'Restaurant and Coffee Shop',
+  'ຮ້ານກາເຟ': 'Coffee Shop',
+  'ຮ້ານອາຫານ': 'Restaurant',
+
   // Seeded & Signature Menu Items
   'ລາເຕ້ຄາຣາເມລເຢັນ': 'Iced Caramel Oat Latte',
   'ມັດຊະລາເຕ້ເຢັນ': 'Ceremonial Uji Matcha Latte',
@@ -173,6 +178,44 @@ const EXACT_PHRASES: Record<string, string> = {
   'ຄຸກກີ້': 'Cookie',
   'ຂະໜົມປັງປີ້ງ': 'Buttered Toast',
   'ປັງປີ້ງ': 'Toast',
+
+  // Inventory & Ingredients
+  'ແກ່ນກາເຟ': 'Coffee Beans',
+  'ແກ່ນກາເຟຂົ້ວ': 'Roasted Coffee Beans',
+  'ຜົງມັດຊະ': 'Matcha Powder',
+  'ຜົງໂກໂກ້': 'Cocoa Powder',
+  'ນົມຂຸ້ນຫວານ': 'Condensed Milk',
+  'ນົມຂຸ້ນຈືດ': 'Evaporated Milk',
+  'ນ້ຳເຊື່ອມ': 'Syrup',
+  'ນ້ຳເຊື່ອມຄາຣາເມລ': 'Caramel Syrup',
+  'ນ້ຳຕານ': 'Sugar',
+  'ນ້ຳກ້ອນ': 'Ice',
+  'ໄຂ່ໄກ່': 'Chicken Egg',
+  'ເນີຍສົດ': 'Fresh Butter',
+  'ແປ້ງສາລີ': 'Wheat Flour',
+  'ແປ້ງ': 'Flour',
+  'ຊີ້ນໄກ່': 'Chicken Meat',
+  'ຊີ້ນໝູ': 'Pork Meat',
+  'ຊີ້ນງົວ': 'Beef',
+  'ກຸ້ງສົດ': 'Fresh Shrimp',
+  'ນ້ຳມັນພືດ': 'Cooking Oil',
+  'ນ້ຳປາ': 'Fish Sauce',
+  'ເກືອ': 'Salt',
+
+  // Branches, Accounts & Promotions
+  'ສາຂາຫຼັກ': 'Main Branch',
+  'ສາຂາ ວຽງຈັນ': 'Vientiane Branch',
+  'ສາຂາ ໄຊເສດຖາ': 'Saysettha Branch',
+  'ຕູ້ເງິນສົດ': 'Cash Drawer',
+  'ຕູ້ເງິນສົດຫຼັກ': 'Main Cash Drawer',
+  'ເງິນສົດຍ່ອຍ': 'Petty Cash',
+  'ບັນຊີທະນາຄານ': 'Bank Account',
+  'ທະນາຄານການຄ້າຕ່າງປະເທດ (BCEL)': 'BCEL Bank Account',
+  'ບັນຊີ QR / OnePay': 'QR / OnePay Account',
+  'ສ່ວນຫຼຸດສະມາຊິກໃໝ່': 'New Member Discount',
+  'ໂປຣໂມຊັ້ນທ້າຍອາທິດ': 'Weekend Promotion',
+  'ໂປຣໂມຊັ້ນສຸກສັນ': 'Happy Hour Promotion',
+  'ຊື້ 1 ແຖມ 1': 'Buy 1 Get 1',
 };
 
 interface TokenRule {
@@ -259,6 +302,8 @@ const RAW_TOKEN_RULES: TokenRule[] = [
   { lo: 'ເຫັດ', en: 'Mushroom', role: 'noun' },
   { lo: 'ໝາກໄມ້', en: 'Fruit', role: 'noun' },
   { lo: 'ນ້ຳຕານ', en: 'Sugar', role: 'noun' },
+  { lo: 'ນ້ຳເຊື່ອມ', en: 'Syrup', role: 'noun' },
+  { lo: 'ນ້ຳກ້ອນ', en: 'Ice', role: 'noun' },
   { lo: 'ນ້ຳ', en: 'Juice', role: 'noun' },
   { lo: 'ຊອສ', en: 'Sauce', role: 'noun' },
   { lo: 'ແກງ', en: 'Soup', role: 'noun' },
@@ -292,9 +337,55 @@ const RAW_TOKEN_RULES: TokenRule[] = [
   { lo: 'ກາງ', en: 'Medium', role: 'prefix' },
   { lo: 'ໃຫຍ່', en: 'Large', role: 'prefix' },
   { lo: 'ແລະ', en: '&', role: 'noun' },
+
+  // Business / Branch / Account / Promo tokens
+  { lo: 'ວຽງຈັນ', en: 'Vientiane', role: 'noun' },
+  { lo: 'ໄຊເສດຖາ', en: 'Saysettha', role: 'noun' },
+  { lo: 'ຈັນທະບູລີ', en: 'Chanthabouly', role: 'noun' },
+  { lo: 'ສີສັດຕະນາກ', en: 'Sisattanak', role: 'noun' },
+  { lo: 'ສີໂຄດຕະບອງ', en: 'Sikhottabong', role: 'noun' },
+  { lo: 'ຫຼວງພະບາງ', en: 'Luang Prabang', role: 'noun' },
+  { lo: 'ປາກເຊ', en: 'Pakse', role: 'noun' },
+  { lo: 'ສະຫວັນນະເຂດ', en: 'Savannakhet', role: 'noun' },
+  { lo: 'ວັງວຽງ', en: 'Vang Vieng', role: 'noun' },
+  { lo: 'ສາຂາ', en: 'Branch', role: 'noun' },
+  { lo: 'ຫຼັກ', en: 'Main', role: 'prefix' },
+  { lo: 'ຮ້ານ', en: 'Shop', role: 'noun' },
+  { lo: 'ຕູ້ເງິນສົດ', en: 'Cash Drawer', role: 'noun' },
+  { lo: 'ເງິນສົດ', en: 'Cash', role: 'noun' },
+  { lo: 'ທະນາຄານ', en: 'Bank', role: 'noun' },
+  { lo: 'ບັນຊີ', en: 'Account', role: 'noun' },
+  { lo: 'ສ່ວນຫຼຸດ', en: 'Discount', role: 'noun' },
+  { lo: 'ໂປຣໂມຊັ້ນ', en: 'Promotion', role: 'noun' },
+  { lo: 'ສະມາຊິກ', en: 'Member', role: 'noun' },
+  { lo: 'ໃໝ່', en: 'New', role: 'prefix' },
+  { lo: 'ທ້າຍອາທິດ', en: 'Weekend', role: 'noun' },
+  { lo: 'ຟຣີ', en: 'Free', role: 'noun' },
+  { lo: 'ແກ່ນ', en: 'Beans', role: 'suffix' },
+  { lo: 'ຜົງ', en: 'Powder', role: 'suffix' },
+  { lo: 'ແປ້ງ', en: 'Flour', role: 'noun' },
 ];
 
 const TOKEN_RULES: TokenRule[] = [...RAW_TOKEN_RULES].sort((a, b) => b.lo.length - a.lo.length);
+
+// Build reverse English -> Lao lookup maps (first/best match wins)
+const REVERSE_EXACT_PHRASES: Record<string, string> = {};
+for (const [lo, en] of Object.entries(EXACT_PHRASES)) {
+  const key = en.trim().toLowerCase();
+  if (!REVERSE_EXACT_PHRASES[key]) {
+    REVERSE_EXACT_PHRASES[key] = lo;
+  }
+}
+
+const EN_TO_LO_TOKENS: { enLower: string; lo: string; role?: TokenRule['role'] }[] = [];
+const seenEnTokens = new Set<string>();
+for (const rule of RAW_TOKEN_RULES) {
+  const enLower = rule.en.trim().toLowerCase();
+  if (!enLower || seenEnTokens.has(enLower)) continue;
+  seenEnTokens.add(enLower);
+  EN_TO_LO_TOKENS.push({ enLower, lo: rule.lo, role: rule.role });
+}
+EN_TO_LO_TOKENS.sort((a, b) => b.enLower.length - a.enLower.length);
 
 const LAO_CHAR_MAP: Record<string, string> = {
   'ກ': 'k', 'ຂ': 'kh', 'ຄ': 'kh', 'ງ': 'ng',
@@ -346,6 +437,11 @@ export function translateLaoToEnglish(
       (item) => item.nameLo.trim() === normalized && item.name.trim(),
     );
     if (matched) return matched.name.trim();
+  }
+
+  // If user typed mostly ASCII/English characters, preserve nicely formatted English
+  if (!/[\u0E80-\u0EFF]/.test(normalized)) {
+    return normalized;
   }
 
   // Greedy longest-match tokenization across input
@@ -400,4 +496,64 @@ export function translateLaoToEnglish(
     .trim();
 
   return combined;
+}
+
+export function translateEnglishToLao(
+  rawEn: string,
+  catalogLookup?: { name: string; nameLo: string }[],
+): string {
+  const input = rawEn.trim();
+  if (!input) return '';
+
+  const normalized = input.replace(/\s+/g, ' ');
+  const lower = normalized.toLowerCase();
+
+  if (REVERSE_EXACT_PHRASES[lower]) {
+    return REVERSE_EXACT_PHRASES[lower];
+  }
+
+  if (catalogLookup) {
+    const matched = catalogLookup.find(
+      (item) => item.name.trim().toLowerCase() === lower && item.nameLo.trim(),
+    );
+    if (matched) return matched.nameLo.trim();
+  }
+
+  // If user already typed Lao characters, preserve as-is
+  if (/[\u0E80-\u0EFF]/.test(normalized)) {
+    return normalized;
+  }
+
+  // Greedy token replacement (English phrase -> Lao)
+  let remaining = normalized;
+  const resultParts: string[] = [];
+
+  while (remaining.length > 0) {
+    remaining = remaining.trimStart();
+    if (!remaining) break;
+    const remLower = remaining.toLowerCase();
+
+    let matched: (typeof EN_TO_LO_TOKENS)[number] | null = null;
+    for (const tok of EN_TO_LO_TOKENS) {
+      if (remLower.startsWith(tok.enLower)) {
+        const nextChar = remLower[tok.enLower.length];
+        if (!nextChar || /[\s&,/()-]/.test(nextChar)) {
+          matched = tok;
+          break;
+        }
+      }
+    }
+
+    if (matched) {
+      resultParts.push(matched.lo);
+      remaining = remaining.slice(matched.enLower.length);
+    } else {
+      const spaceIdx = remaining.search(/\s/);
+      const word = spaceIdx === -1 ? remaining : remaining.slice(0, spaceIdx);
+      resultParts.push(word);
+      remaining = spaceIdx === -1 ? '' : remaining.slice(spaceIdx + 1);
+    }
+  }
+
+  return resultParts.join(' ').replace(/\s+/g, ' ').trim();
 }
