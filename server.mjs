@@ -1,6 +1,7 @@
 import express from 'express';
 import { spawn } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -63,6 +64,20 @@ app.disable('x-powered-by');
 
 app.get(['/healthz', '/health', '/_ah/health'], (_req, res) => {
   res.status(200).json({ ok: true, buildState });
+});
+
+app.get('/api/network-info', (_req, res) => {
+  const nets = os.networkInterfaces();
+  const ips = [];
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      const isV4 = net.family === 'IPv4' || String(net.family) === '4';
+      if (isV4 && !net.internal && net.address) {
+        ips.push(net.address);
+      }
+    }
+  }
+  res.status(200).json({ ips, port });
 });
 
 app.use(

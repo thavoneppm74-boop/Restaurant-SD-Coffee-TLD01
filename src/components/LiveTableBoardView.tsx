@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  ArrowLeft,
   CheckCircle2,
   Clock,
   Globe,
@@ -10,31 +11,49 @@ import {
   Sparkles,
   Users,
   Utensils,
+  X,
 } from 'lucide-react';
 import { labelTableName, labelTableZone } from '../constants/i18n';
 import { useCafe } from '../context/CafeContext';
 import type { PublicTable, TableStatus } from '../types/cafe';
 import { sortTablesByZoneAndNumber } from '../utils/cafeMath';
+import { getShareableBaseUrl } from '../utils/displayLinks';
 import { BrandLogo } from './BrandLogo';
 
-export function LiveTableBoardView() {
-  const { lang, setLang, branches, publicTables, settings, displayBranchId } = useCafe();
+export function LiveTableBoardView({ inDetachedWindow = false }: { inDetachedWindow?: boolean } = {}) {
+  const {
+    lang,
+    setLang,
+    branches,
+    publicTables,
+    settings,
+    displayBranchId,
+    effectiveBranchId,
+    accessStatus,
+    can,
+    exitDisplayScreen,
+    closeDetachedWindow,
+  } = useCafe();
 
   const activeBranches = useMemo(() => branches.filter((b) => b.isActive !== false), [branches]);
-  const [branchId, setBranchId] = useState<string>(() => {
-    if (displayBranchId && activeBranches.some((b) => b.id === displayBranchId)) return displayBranchId;
-    return activeBranches[0]?.id || 'branch_main';
-  });
+  const resolvedDefaultBranch = useMemo(() => {
+    if (displayBranchId) return displayBranchId;
+    if (effectiveBranchId) return effectiveBranchId;
+    return activeBranches[0]?.id || 'branch_vte';
+  }, [activeBranches, displayBranchId, effectiveBranchId]);
+
+  const [manualBranchSelected, setManualBranchSelected] = useState(false);
+  const [branchId, setBranchId] = useState<string>(resolvedDefaultBranch);
   const [zoneFilter, setZoneFilter] = useState<string>('all');
   const [now, setNow] = useState(() => new Date());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const qrCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
-    if (!branchId && activeBranches[0]?.id) {
-      setBranchId(activeBranches[0].id);
+    if (!manualBranchSelected && resolvedDefaultBranch && branchId !== resolvedDefaultBranch) {
+      setBranchId(resolvedDefaultBranch);
     }
-  }, [activeBranches, branchId]);
+  }, [branchId, manualBranchSelected, resolvedDefaultBranch]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
@@ -48,11 +67,7 @@ export function LiveTableBoardView() {
   }, []);
 
   const orderPageUrl = useMemo(() => {
-    const origin =
-      typeof window !== 'undefined' && window.location?.origin
-        ? window.location.origin
-        : 'https://restau-coffees-shop-tld.web.app';
-    return `${origin}/?order=1`;
+    return `${getShareableBaseUrl()}/?order=1`;
   }, []);
 
   useEffect(() => {
@@ -173,6 +188,17 @@ export function LiveTableBoardView() {
       {/* Header */}
       <header className="px-4 sm:px-6 py-3.5 bg-gradient-to-r from-[#14532D] to-[#1D6A3B] text-white flex flex-wrap items-center justify-between gap-3 shadow-md">
         <div className="flex items-center gap-3 min-w-0">
+          {!inDetachedWindow && accessStatus === 'ready' && (can('tables', 'view') || can('pos', 'view')) && (
+            <button
+              type="button"
+              onClick={exitDisplayScreen}
+              className="h-9 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+              title={lang === 'lo' ? 'ກັບຄືນໜ້າຫຼັກ' : 'Back to App'}
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{lang === 'lo' ? 'ກັບຄືນ' : 'Back'}</span>
+            </button>
+          )}
           <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
             <BrandLogo className="w-7 h-7" />
           </div>
@@ -191,6 +217,7 @@ export function LiveTableBoardView() {
             <select
               value={branchId}
               onChange={(e) => {
+                setManualBranchSelected(true);
                 setBranchId(e.target.value);
                 setZoneFilter('all');
               }}
@@ -223,14 +250,25 @@ export function LiveTableBoardView() {
             <span>{lang === 'lo' ? 'EN' : 'ລາວ'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => void toggleFullscreen()}
-            className="h-9 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ TV') : isFullscreen ? 'Exit' : 'TV Fullscreen'}</span>
-          </button>
+          {inDetachedWindow ? (
+            <button
+              type="button"
+              onClick={closeDetachedWindow}
+              className="h-9 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>{lang === 'lo' ? 'ປິດຈໍ TV' : 'Close'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="h-9 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ TV') : isFullscreen ? 'Exit' : 'TV Fullscreen'}</span>
+            </button>
+          )}
         </div>
       </header>
 

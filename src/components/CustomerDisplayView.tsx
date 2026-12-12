@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import {
+  ArrowLeft,
   CheckCircle2,
   Clock,
   CreditCard,
@@ -13,6 +14,7 @@ import {
   Sparkles,
   Utensils,
   Wallet,
+  X,
 } from 'lucide-react';
 import { labelOrderType, labelPaymentMethod, labelTableName } from '../constants/i18n';
 import {
@@ -25,20 +27,32 @@ import type { CurrencyCode, CustomerDisplayState } from '../types/cafe';
 import { convertCurrency, formatMoney } from '../utils/cafeMath';
 import { BrandLogo } from './BrandLogo';
 
-export function CustomerDisplayView() {
-  const { lang, setLang, branches, settings, displayBranchId, effectiveBranchId } = useCafe();
+export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWindow?: boolean } = {}) {
+  const {
+    lang,
+    setLang,
+    branches,
+    settings,
+    displayBranchId,
+    effectiveBranchId,
+    accessStatus,
+    can,
+    exitDisplayScreen,
+    closeDetachedWindow,
+  } = useCafe();
 
-  const initialBranch = useMemo(() => {
-    if (displayBranchId && branches.some((b) => b.id === displayBranchId)) return displayBranchId;
+  const resolvedAutoBranch = useMemo(() => {
+    if (displayBranchId) return displayBranchId;
     if (effectiveBranchId) return effectiveBranchId;
-    return branches[0]?.id || 'branch_main';
+    return branches[0]?.id || 'branch_vte';
   }, [branches, displayBranchId, effectiveBranchId]);
 
-  const [branchId, setBranchId] = useState<string>(initialBranch);
+  const [manualBranchSelected, setManualBranchSelected] = useState(false);
+  const [branchId, setBranchId] = useState<string>(resolvedAutoBranch);
   const [liveState, setLiveState] = useState<CustomerDisplayState | null>(() => {
     if (typeof window === 'undefined') return null;
     try {
-      const raw = window.localStorage.getItem(`${CUSTOMER_DISPLAY_STORAGE_PREFIX}${initialBranch}`);
+      const raw = window.localStorage.getItem(`${CUSTOMER_DISPLAY_STORAGE_PREFIX}${resolvedAutoBranch}`);
       return raw ? (JSON.parse(raw) as CustomerDisplayState) : null;
     } catch {
       return null;
@@ -48,10 +62,10 @@ export function CustomerDisplayView() {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
-    if (!branchId && initialBranch) {
-      setBranchId(initialBranch);
+    if (!manualBranchSelected && resolvedAutoBranch && branchId !== resolvedAutoBranch) {
+      setBranchId(resolvedAutoBranch);
     }
-  }, [branchId, initialBranch]);
+  }, [branchId, manualBranchSelected, resolvedAutoBranch]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
@@ -82,21 +96,31 @@ export function CustomerDisplayView() {
   useEffect(() => {
     if (!branchId || typeof window === 'undefined') return;
     let ch: BroadcastChannel | null = null;
+    const acceptPayload = (payload: CustomerDisplayState | undefined) => {
+      if (!payload) return;
+      if (payload.branchId === branchId || (!manualBranchSelected && !displayBranchId)) {
+        if (payload.branchId && payload.branchId !== branchId && !manualBranchSelected && !displayBranchId) {
+          setBranchId(payload.branchId);
+        }
+        setLiveState(payload);
+      }
+    };
+
     if (typeof BroadcastChannel !== 'undefined') {
       ch = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL_NAME);
       ch.onmessage = (evt: MessageEvent) => {
         const msg = evt.data as { type?: string; payload?: CustomerDisplayState } | undefined;
-        if (msg?.type === 'customer_display_update' && msg.payload && msg.payload.branchId === branchId) {
-          setLiveState(msg.payload);
+        if (msg?.type === 'customer_display_update') {
+          acceptPayload(msg.payload);
         }
       };
     }
 
     const onStorage = (evt: StorageEvent) => {
-      if (evt.key === `${CUSTOMER_DISPLAY_STORAGE_PREFIX}${branchId}` && evt.newValue) {
+      if (evt.key && evt.key.startsWith(CUSTOMER_DISPLAY_STORAGE_PREFIX) && evt.newValue) {
         try {
           const parsed = JSON.parse(evt.newValue) as CustomerDisplayState;
-          setLiveState(parsed);
+          acceptPayload(parsed);
         } catch {
           // ignore
         }
@@ -108,7 +132,7 @@ export function CustomerDisplayView() {
       ch?.close();
       window.removeEventListener('storage', onStorage);
     };
-  }, [branchId]);
+  }, [branchId, displayBranchId, manualBranchSelected]);
 
   // 2) Cross-Device Wireless Sync (Firestore customerDisplays/{branchId})
   useEffect(() => {
@@ -169,6 +193,17 @@ export function CustomerDisplayView() {
       {/* Top Display Header */}
       <header className="px-4 sm:px-6 py-3 bg-gradient-to-r from-[#14532D] to-[#1D6A3B] text-white flex flex-wrap items-center justify-between gap-3 shadow-md">
         <div className="flex items-center gap-3 min-w-0">
+          {!inDetachedWindow && accessStatus === 'ready' && can('pos', 'view') && (
+            <button
+              type="button"
+              onClick={exitDisplayScreen}
+              className="h-9 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+              title={lang === 'lo' ? 'ກັບຄືນໜ້າຂາຍ POS' : 'Back to Staff POS'}
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{lang === 'lo' ? 'ກັບຄືນ POS' : 'POS'}</span>
+            </button>
+          )}
           <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
             <BrandLogo className="w-7 h-7" />
           </div>
@@ -188,7 +223,10 @@ export function CustomerDisplayView() {
           {branches.length > 1 && (
             <select
               value={branchId}
-              onChange={(e) => setBranchId(e.target.value)}
+              onChange={(e) => {
+                setManualBranchSelected(true);
+                setBranchId(e.target.value);
+              }}
               className="h-9 px-2.5 rounded-lg bg-white/15 border border-white/25 text-white text-xs font-semibold focus:outline-none [&>option]:text-[#1A241E]"
             >
               {branches.map((b) => (
@@ -218,15 +256,26 @@ export function CustomerDisplayView() {
             <span>{lang === 'lo' ? 'EN' : 'ລາວ'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => void toggleFullscreen()}
-            className="h-9 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            title={lang === 'lo' ? 'ຂະຫຍາຍເຕັມຈໍ' : 'Toggle Fullscreen'}
-          >
-            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ') : isFullscreen ? 'Exit' : 'Fullscreen'}</span>
-          </button>
+          {inDetachedWindow ? (
+            <button
+              type="button"
+              onClick={closeDetachedWindow}
+              className="h-9 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>{lang === 'lo' ? 'ປິດຈໍທີ 2' : 'Close'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="h-9 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              title={lang === 'lo' ? 'ຂະຫຍາຍເຕັມຈໍ' : 'Toggle Fullscreen'}
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ') : isFullscreen ? 'Exit' : 'Fullscreen'}</span>
+            </button>
+          )}
         </div>
       </header>
 

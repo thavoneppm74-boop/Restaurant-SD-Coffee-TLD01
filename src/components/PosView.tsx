@@ -173,6 +173,8 @@ export function PosView() {
     setAppSurface,
     setPrintModal,
     publishCustomerDisplay,
+    openScreenModal,
+    detachedScreen,
     posRequestedTableId,
     setPosRequestedTableId,
     confirm,
@@ -189,6 +191,7 @@ export function PosView() {
   const [historyBillType, setHistoryBillType] = useState<'all' | 'dine_in' | 'takeaway' | 'delivery' | 'online' | 'reservation'>('all');
   const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'paid' | 'open' | 'reservation' | 'credit' | 'cancelled'>('all');
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
+  const [previewDisplayOrder, setPreviewDisplayOrder] = useState<Order | null>(null);
   const [posMode, setPosMode] = useState<PosMode>('dine_in');
   const [selectedTableId, setSelectedTableId] = useState<string>('');
   const [isBillVisible, setIsBillVisible] = useState<boolean>(false);
@@ -419,26 +422,31 @@ export function PosView() {
     const branchObj = branches.find((b) => b.id === effectiveBranchId);
     const branchName = branchObj?.name || 'Restaurant and SD Coffee TLD';
     const branchNameLo = branchObj?.nameLo || branchName;
+    const displaySourceOrder = activeOrder || previewDisplayOrder;
 
-    if (activeOrder) {
+    if (displaySourceOrder) {
       paidDisplayHoldRef.current = 0;
       if (paidDisplayTimerRef.current !== null) {
         window.clearTimeout(paidDisplayTimerRef.current);
         paidDisplayTimerRef.current = null;
       }
-      const totalDiscount = (Number(activeOrder.discountAmount) || 0) + (Number(activeOrder.promoDiscountAmount) || 0);
+      const totalDiscount =
+        (Number(displaySourceOrder.discountAmount) || 0) + (Number(displaySourceOrder.promoDiscountAmount) || 0);
+      const isPaidPreview =
+        !activeOrder && displaySourceOrder.paymentStatus === 'paid' && displaySourceOrder.status === 'completed';
+      const displayStatus = activeOrder && showPayModal ? 'paying' : isPaidPreview ? 'paid' : 'active';
       publishCustomerDisplay({
-        branchId: activeOrder.branchId || effectiveBranchId,
+        branchId: displaySourceOrder.branchId || effectiveBranchId,
         branchName,
         branchNameLo,
-        orderNumber: activeOrder.orderNumber,
-        orderType: activeOrder.orderType,
-        tableName: activeOrder.tableName || '',
-        currency: activeOrder.currency,
-        exchangeRatesSnapshot: activeOrder.exchangeRatesSnapshot || settings.exchangeRates,
-        status: showPayModal ? 'paying' : 'active',
-        paymentMethod: showPayModal ? payMethod : '',
-        items: (activeOrder.items || []).map((it) => ({
+        orderNumber: displaySourceOrder.orderNumber,
+        orderType: displaySourceOrder.orderType,
+        tableName: displaySourceOrder.tableName || '',
+        currency: displaySourceOrder.currency,
+        exchangeRatesSnapshot: displaySourceOrder.exchangeRatesSnapshot || settings.exchangeRates,
+        status: displayStatus,
+        paymentMethod: activeOrder && showPayModal ? payMethod : '',
+        items: (displaySourceOrder.items || []).map((it) => ({
           name: it.name,
           nameLo: it.nameLo || it.name,
           qty: it.qty,
@@ -447,13 +455,13 @@ export function PosView() {
           modifiersText: (it.modifiers || []).map((m) => m.optionName).join(', '),
           voided: Boolean(it.voided),
         })),
-        subtotal: activeOrder.subtotal,
+        subtotal: displaySourceOrder.subtotal,
         discountAmount: totalDiscount,
-        serviceChargeAmount: activeOrder.serviceChargeAmount,
-        taxAmount: activeOrder.taxAmount,
-        netTotal: activeOrder.netTotal,
-        paidAmount: activeOrder.paidAmount,
-        dueAmount: activeOrder.dueAmount,
+        serviceChargeAmount: displaySourceOrder.serviceChargeAmount,
+        taxAmount: displaySourceOrder.taxAmount,
+        netTotal: displaySourceOrder.netTotal,
+        paidAmount: displaySourceOrder.paidAmount || (isPaidPreview ? displaySourceOrder.netTotal : 0),
+        dueAmount: isPaidPreview ? 0 : displaySourceOrder.dueAmount,
         changeAmount: 0,
       });
       return;
@@ -490,6 +498,7 @@ export function PosView() {
     effectiveBranchId,
     orderCurrency,
     payMethod,
+    previewDisplayOrder,
     publishCustomerDisplay,
     settings.baseCurrency,
     settings.exchangeRates,
@@ -915,6 +924,7 @@ export function PosView() {
     setPosMode('dine_in');
     setSelectedTableId('');
     setActiveOrderId(null);
+    setPreviewDisplayOrder(null);
     setDraftCustomerId('');
     setDraftCustomerName('');
     setDraftCustomerPhone('');
@@ -937,6 +947,7 @@ export function PosView() {
     setPosMode(nextMode);
     setSelectedTableId('');
     setActiveOrderId(null);
+    setPreviewDisplayOrder(null);
     setDraftCustomerId('');
     setDraftCustomerName('');
     setDraftCustomerPhone('');
@@ -948,6 +959,7 @@ export function PosView() {
   const handleSelectTable = (tid: string) => {
     setPosMode('dine_in');
     setSelectedTableId(tid);
+    setPreviewDisplayOrder(null);
     setDiscountPinUnlocked(false);
     if (!tid) {
       setActiveOrderId(null);
@@ -985,6 +997,7 @@ export function PosView() {
 
   const handleOpenBill = (o: Order) => {
     setDiscountPinUnlocked(false);
+    setPreviewDisplayOrder(null);
     setActiveOrderId(o.id);
     if (o.tableId) setSelectedTableId(o.tableId);
     const tbl = o.tableId ? branchTables.find((t) => t.id === o.tableId) : undefined;
@@ -2266,16 +2279,22 @@ export function PosView() {
                 </button>
               )}
 
-              <a
-                href={`/?display=customer&branch=${encodeURIComponent(effectiveBranchId)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={lang === 'lo' ? 'ເປີດໜ້າຈໍລູກຄ້າເບິ່ງບິນ (ຈໍທີ 2)' : 'Open Customer-Facing Bill Display'}
-                className="h-8 xl:h-9 px-2.5 xl:px-3 rounded-xl border border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] text-[11px] xl:text-xs font-semibold hover:bg-[#EAF7EE] whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+              <button
+                type="button"
+                onClick={() => openScreenModal('cfd')}
+                title={lang === 'lo' ? 'ຕໍ່ໜ້າຈໍລູກຄ້າເບິ່ງບິນ (ຈໍທີ 2 — ສາຍ HDMI/USB ຫຼື ໄຮ້ສາຍ)' : 'Customer-Facing Bill Display (Screen 2)'}
+                className={`h-8 xl:h-9 px-2.5 xl:px-3 rounded-xl border text-[11px] xl:text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                  detachedScreen?.mode === 'customer'
+                    ? 'border-[#14532D] bg-[#EAF7EE] text-[#14532D] ring-1 ring-[#14532D]/30'
+                    : 'border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] hover:bg-[#EAF7EE]'
+                }`}
               >
                 <Monitor className="w-3.5 h-3.5" />
-                <span>{lang === 'lo' ? 'ຈໍລູກຄ້າ' : 'Customer Screen'}</span>
-              </a>
+                <span>{lang === 'lo' ? 'ຈໍລູກຄ້າ (ຈໍ 2)' : 'Customer Screen'}</span>
+                {detachedScreen?.mode === 'customer' && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
+                )}
+              </button>
 
               <button
                 type="button"
@@ -2672,6 +2691,34 @@ export function PosView() {
 
               const openLinkedPosBill = async () => {
                 if (!linkedPos) {
+                  const previewOnline: Order = {
+                    id: `preview_${ord.id}`,
+                    orderNumber: ord.orderNumber,
+                    branchId: ord.branchId,
+                    source: 'online',
+                    orderType: ord.orderType === 'delivery' ? 'delivery' : 'takeaway',
+                    tableName: ord.customerName || '',
+                    customerName: ord.customerName,
+                    customerPhone: ord.customerPhone,
+                    deliveryAddress: ord.deliveryAddress,
+                    items: ord.items || [],
+                    currency: ord.currency,
+                    exchangeRatesSnapshot: ord.exchangeRatesSnapshot || settings.exchangeRates,
+                    subtotal: ord.subtotal,
+                    discountAmount: 0,
+                    serviceChargeAmount: 0,
+                    taxAmount: 0,
+                    netTotal: ord.netTotal,
+                    paidAmount: ord.paymentStatus === 'verified' ? ord.netTotal : 0,
+                    dueAmount: ord.paymentStatus === 'verified' ? 0 : ord.netTotal,
+                    cogsCost: 0,
+                    status: ord.status === 'completed' ? 'completed' : 'open',
+                    paymentStatus: ord.paymentStatus === 'verified' ? 'paid' : 'unpaid',
+                    createdByUid: 'online',
+                    createdAtMs: ord.createdAtMs,
+                  };
+                  setActiveOrderId(null);
+                  setPreviewDisplayOrder(previewOnline);
                   if (posMode === 'all') setPosMode('online');
                   return;
                 }
@@ -2760,12 +2807,10 @@ export function PosView() {
               return (
                 <div
                   key={ord.id}
-                  onClick={() => {
-                    if (linkedPos) void openLinkedPosBill();
-                  }}
-                    className={`w-[245px] xl:w-[265px] shrink-0 rounded-xl border p-2.5 flex flex-col justify-between gap-1.5 min-w-0 overflow-hidden transition-all ${
-                      linkedPos ? 'cursor-pointer hover:ring-2 hover:ring-[#5CA77B]/40' : ''
-                    } ${isSelectedCard ? 'ring-2 ring-[#5CA77B] shadow-sm' : ''} ${
+                  onClick={() => void openLinkedPosBill()}
+                    className={`w-[245px] xl:w-[265px] shrink-0 rounded-xl border p-2.5 flex flex-col justify-between gap-1.5 min-w-0 overflow-hidden transition-all cursor-pointer hover:ring-2 hover:ring-[#5CA77B]/40 ${
+                      isSelectedCard || previewDisplayOrder?.id === `preview_${ord.id}` ? 'ring-2 ring-[#5CA77B] shadow-sm' : ''
+                    } ${
                       isDelivery
                         ? isSelectedCard
                           ? 'border-teal-400 bg-gradient-to-br from-white via-[#E7F8F5] to-[#C8EDE6]'
@@ -3385,7 +3430,10 @@ export function PosView() {
                   return (
                     <div
                       key={ord.id}
-                      className={`bg-gradient-to-br border rounded-xl p-2.5 xl:p-3.5 space-y-2 min-w-0 overflow-hidden ${cardTone}`}
+                      onClick={() => setPreviewDisplayOrder(ord)}
+                      className={`bg-gradient-to-br border rounded-xl p-2.5 xl:p-3.5 space-y-2 min-w-0 overflow-hidden cursor-pointer transition-all hover:ring-2 hover:ring-[#5CA77B]/40 ${
+                        previewDisplayOrder?.id === ord.id ? 'ring-2 ring-[#14532D]' : ''
+                      } ${cardTone}`}
                     >
                       <div className="flex items-start justify-between gap-2 min-w-0">
                         <div className="min-w-0 flex-1">
@@ -3445,7 +3493,19 @@ export function PosView() {
                         <span className="text-[11px] text-[#526056] font-mono-num">
                           {activeLines.reduce((s, i) => s + i.qty, 0)} {lang === 'lo' ? 'ລາຍການ' : 'items'}
                         </span>
-                        <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                        <div className="flex items-center gap-1.5 flex-wrap justify-end" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDisplayOrder(ord)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                              previewDisplayOrder?.id === ord.id
+                                ? 'border-[#14532D] bg-[#14532D] text-white'
+                                : 'border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] hover:bg-[#EAF7EE]'
+                            }`}
+                          >
+                            <Monitor className="w-3 h-3" />
+                            <span>{lang === 'lo' ? 'ໂຊຈໍ 2' : 'Screen 2'}</span>
+                          </button>
                           {(isOpenOrd || isCreditOrd) && (
                             <button
                               type="button"

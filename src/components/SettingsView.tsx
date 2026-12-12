@@ -8,7 +8,6 @@ import { translateEnglishToLao, translateLaoToEnglish } from '../utils/laoTransl
 import { DraggableModal } from './DraggableModal';
 import { FormattedNumberInput } from './FormattedNumberInput';
 import { PWAInstallButton } from './PWAInstallButton';
-import { ShareQrModal } from './ShareQrModal';
 
 const BOOTSTRAP_OWNER_EMAIL = 'msstoulidarestaucoffeeshop@gmail.com';
 
@@ -32,6 +31,7 @@ export function SettingsView() {
     exportFullBackup,
     restoreFullBackup,
     setPrintModal,
+    openScreenModal,
     showToast,
     confirm,
   } = useCafe();
@@ -60,8 +60,6 @@ export function SettingsView() {
     settings.soundAlerts?.readyOrderEnabled !== false,
   );
   const [loyaltyCfg, setLoyaltyCfg] = useState<LoyaltyConfig>(() => resolveLoyaltyConfig(settings.loyaltyConfig));
-
-  const [shareQrOpen, setShareQrOpen] = useState(false);
 
   useEffect(() => {
     setBizName(settings.businessName);
@@ -763,7 +761,7 @@ export function SettingsView() {
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => setShareQrOpen(true)}
+                onClick={() => openScreenModal('customer')}
                 className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#C7DFCE] bg-white text-xs font-semibold text-[#14532D] hover:bg-[#EAF7EE] cursor-pointer shadow-xs"
               >
                 <QrCode className="w-4 h-4 shrink-0" />
@@ -1818,8 +1816,6 @@ export function SettingsView() {
           );
         })()}
       </DraggableModal>
-
-      <ShareQrModal open={shareQrOpen} onClose={() => setShareQrOpen(false)} />
     </div>
   );
 }

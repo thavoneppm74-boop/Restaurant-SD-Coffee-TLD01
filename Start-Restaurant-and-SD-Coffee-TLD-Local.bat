@@ -31,7 +31,9 @@ if not exist "dist\index.html" (
 node -e "require('http').get('http://localhost:4173', r => process.exit(r.statusCode===200?0:1)).on('error', () => process.exit(1))" >nul 2>&1
 if errorlevel 1 (
   echo Starting Restaurant and SD Coffee TLD local server on http://localhost:4173 ...
-  if exist "node_modules\.bin\vite.cmd" (
+  if exist "server.mjs" (
+    start "Restaurant and SD Coffee TLD Server" /min cmd /c "set PORT=4173&& node server.mjs"
+  ) else if exist "node_modules\.bin\vite.cmd" (
     start "Restaurant and SD Coffee TLD Server" /min cmd /c "call node_modules\.bin\vite.cmd preview --port 4173 --host --bypass-lock"
   ) else (
     start "Restaurant and SD Coffee TLD Server" /min cmd /c "call npx vite preview --port 4173 --host --bypass-lock"

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Bell,
   BellOff,
   Calendar,
@@ -10,16 +11,17 @@ import {
   ChevronUp,
   Clock,
   Coffee,
-  ExternalLink,
   Globe,
   Maximize2,
   Minimize2,
+  Monitor,
   Printer,
   Send,
   Sparkles,
   Utensils,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { labelStation, labelTableName } from '../constants/i18n';
 import { useCafe } from '../context/CafeContext';
@@ -36,9 +38,11 @@ import { BrandLogo } from './BrandLogo';
 export function KdsView({
   initialStation = 'all',
   standalone = false,
+  inDetachedWindow = false,
 }: {
   initialStation?: DisplayStationParam;
   standalone?: boolean;
+  inDetachedWindow?: boolean;
 } = {}) {
   const {
     lang,
@@ -48,7 +52,6 @@ export function KdsView({
     settings,
     selectedBranchId,
     setSelectedBranchId,
-    effectiveBranchId,
     kitchenTickets,
     tableReservations,
     products,
@@ -60,6 +63,9 @@ export function KdsView({
     setSoundMuteReady,
     setPrintModal,
     setActiveView,
+    openScreenModal,
+    exitDisplayScreen,
+    closeDetachedWindow,
   } = useCafe();
   const [stationFilter, setStationFilter] = useState<DisplayStationParam>(initialStation);
   const [showCompleted, setShowCompleted] = useState(false);
@@ -248,7 +254,6 @@ export function KdsView({
     }
   };
 
-  const branchQuery = effectiveBranchId ? `&branch=${encodeURIComponent(effectiveBranchId)}` : '';
   const storeName = (lang === 'lo' ? settings.businessNameLo || settings.businessName : settings.businessName) || 'Restaurant and SD Coffee TLD';
 
   return (
@@ -256,6 +261,17 @@ export function KdsView({
       {standalone && (
         <header className="px-4 py-3 rounded-2xl bg-gradient-to-r from-[#14532D] to-[#1D6A3B] text-white flex flex-wrap items-center justify-between gap-3 shadow-md">
           <div className="flex items-center gap-3 min-w-0">
+            {!inDetachedWindow && can('pos', 'view') && (
+              <button
+                type="button"
+                onClick={exitDisplayScreen}
+                className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                title={lang === 'lo' ? 'ກັບຄືນໜ້າຫຼັກ POS' : 'Back to Staff POS'}
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{lang === 'lo' ? 'ກັບຄືນ POS' : 'POS'}</span>
+              </button>
+            )}
             <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
               <BrandLogo className="w-6 h-6" />
             </div>
@@ -290,14 +306,25 @@ export function KdsView({
               <Globe className="w-3.5 h-3.5" />
               <span>{lang === 'lo' ? 'EN' : 'ລາວ'}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => void toggleFullscreen()}
-              className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-            >
-              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              <span>{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ') : isFullscreen ? 'Exit' : 'Fullscreen'}</span>
-            </button>
+            {inDetachedWindow ? (
+              <button
+                type="button"
+                onClick={closeDetachedWindow}
+                className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>{lang === 'lo' ? 'ປິດໜ້າຈໍແຍກ' : 'Close'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void toggleFullscreen()}
+                className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                <span>{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ') : isFullscreen ? 'Exit' : 'Fullscreen'}</span>
+              </button>
+            )}
           </div>
         </header>
       )}
@@ -408,26 +435,24 @@ export function KdsView({
         <div className="flex flex-wrap items-center gap-2">
           {!standalone && (
             <>
-              <a
-                href={`/?display=kds&station=kitchen${branchQuery}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] text-xs font-semibold hover:bg-[#EAF7EE]"
-                title={lang === 'lo' ? 'ເປີດໜ້າຈໍຄົວແຍກສະເພາະ' : 'Open dedicated Kitchen display'}
+              <button
+                type="button"
+                onClick={() => openScreenModal('kds_kitchen')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] text-xs font-semibold hover:bg-[#EAF7EE] cursor-pointer"
+                title={lang === 'lo' ? 'ເປີດໜ້າຈໍຄົວແຍກ (ສາຍ HDMI/USB ຫຼື QR)' : 'Open dedicated Kitchen display'}
               >
-                <ExternalLink className="w-3.5 h-3.5" />
+                <Monitor className="w-3.5 h-3.5" />
                 <span>{lang === 'lo' ? 'ຈໍຄົວແຍກ' : 'Kitchen Screen'}</span>
-              </a>
-              <a
-                href={`/?display=kds&station=bar_dessert${branchQuery}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] text-xs font-semibold hover:bg-[#EAF7EE]"
-                title={lang === 'lo' ? 'ເປີດໜ້າຈໍບາ & ຂອງຫວານແຍກ' : 'Open dedicated Bar & Dessert display'}
+              </button>
+              <button
+                type="button"
+                onClick={() => openScreenModal('kds_bar')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] text-xs font-semibold hover:bg-[#EAF7EE] cursor-pointer"
+                title={lang === 'lo' ? 'ເປີດໜ້າຈໍບາ & ຂອງຫວານແຍກ (ສາຍ HDMI/USB ຫຼື QR)' : 'Open dedicated Bar & Dessert display'}
               >
-                <ExternalLink className="w-3.5 h-3.5" />
+                <Monitor className="w-3.5 h-3.5" />
                 <span>{lang === 'lo' ? 'ຈໍບາ & ຂອງຫວານ' : 'Bar & Dessert Screen'}</span>
-              </a>
+              </button>
             </>
           )}
 

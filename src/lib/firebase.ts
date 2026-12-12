@@ -4,9 +4,6 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
-  initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -15,17 +12,7 @@ const app = initializeApp(firebaseConfig);
 
 function initDb(): Firestore {
   const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
-  try {
-    return initializeFirestore(
-      app,
-      {
-        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-      },
-      dbId,
-    );
-  } catch {
-    return getFirestore(app, dbId);
-  }
+  return getFirestore(app, dbId);
 }
 
 export const db = initDb();
@@ -58,6 +45,25 @@ export interface FirestoreErrorInfo {
   };
 }
 
+const quotaListeners = new Set<() => void>();
+
+export function onQuotaExceeded(listener: () => void): () => void {
+  quotaListeners.add(listener);
+  return () => {
+    quotaListeners.delete(listener);
+  };
+}
+
+export function notifyQuotaExceeded(): void {
+  quotaListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
 export function isQuotaExceededError(err: unknown): boolean {
   const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code.toLowerCase() : '';
   const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
@@ -66,6 +72,7 @@ export function isQuotaExceededError(err: unknown): boolean {
     msg.includes('quota limit exceeded') ||
     msg.includes('quota exceeded') ||
     msg.includes('free daily read units') ||
+    msg.includes('free daily write units') ||
     msg.includes('resource_exhausted') ||
     msg.includes('resource-exhausted')
   );
@@ -76,6 +83,9 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null,
 ): never {
+  if (isQuotaExceededError(error)) {
+    notifyQuotaExceeded();
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -141,7 +151,8 @@ export async function testConnection(): Promise<boolean> {
     return true;
   } catch (error) {
     if (isQuotaExceededError(error)) {
-      console.warn('Firestore daily free-tier read quota exceeded during connection check.');
+      notifyQuotaExceeded();
+      console.warn('Firestore daily free-tier quota exceeded during connection check.');
       return false;
     }
     if (error instanceof Error && error.message.includes('the client is offline')) {

@@ -64,6 +64,7 @@ import {
   sortTablesByZoneAndNumber,
   sortZoneList,
 } from '../utils/cafeMath';
+import { getShareableBaseUrl } from '../utils/displayLinks';
 
 interface MultiDraftEntry {
   qty: number;
@@ -204,15 +205,7 @@ export function PublicOrderingView() {
   const headerScrollRef = useRef<HTMLDivElement | null>(null);
 
   const bookingUrl = useMemo(() => {
-    if (typeof window === 'undefined') return '';
-    try {
-      const url = new URL(window.location.href);
-      url.search = '?order=1';
-      url.hash = '#tables';
-      return url.toString();
-    } catch {
-      return `${window.location.origin}/?order=1#tables`;
-    }
+    return `${getShareableBaseUrl()}/?order=1#tables`;
   }, []);
 
   useEffect(() => {
@@ -1025,8 +1018,8 @@ export function PublicOrderingView() {
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
               <span className="font-semibold">
                 {lang === 'lo'
-                  ? 'ຂໍອະໄພ: ໂຄຕ້າການເຊື່ອມຕໍ່ຂໍ້ມູນຟຣີປະຈຳວັນເຕັມຊົ່ວຄາວ (ຈະຣີເຊັດອັດຕະໂນມັດຫຼັງທ່ຽງຄືນເວລາ Pacific).'
-                  : 'Notice: Daily free database read limit temporarily reached (resets at midnight Pacific Time).'}
+                  ? 'ຂໍອະໄພ: ໂຄຕ້າການອ່ານ/ຂຽນຂໍ້ມູນຟຣີປະຈຳວັນເຕັມຊົ່ວຄາວ (ຈະຣີເຊັດອັດຕະໂນມັດຫຼັງທ່ຽງຄືນເວລາ Pacific).'
+                  : 'Notice: Daily free database read/write limit temporarily reached (resets at midnight Pacific Time).'}
               </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">

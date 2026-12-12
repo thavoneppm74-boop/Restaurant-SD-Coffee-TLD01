@@ -1024,7 +1024,12 @@ service cloud.firestore {
         isOwner() ||
         ((hasPerm('tables', 'edit') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
-      allow delete: if isValidId(reservationId) && isOwner();
+      allow delete: if isValidId(reservationId) && (
+        isOwner() ||
+        ((hasPerm('online_orders', 'delete') || hasPerm('online_orders', 'edit') || hasPerm('tables', 'delete') || hasPerm('pos', 'delete'))
+          && canAccessBranch(existing().branchId)
+          && existing().status == 'cancelled')
+      );
     }
 
     // Zero-PII public advance reservation time slots (mirrors tableReservations without guestName/guestPhone)
@@ -1050,7 +1055,12 @@ service cloud.firestore {
         isOwner() ||
         ((hasPerm('tables', 'edit') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
-      allow delete: if isValidId(slotId) && isOwner();
+      allow delete: if isValidId(slotId) && (
+        isOwner() ||
+        ((hasPerm('online_orders', 'delete') || hasPerm('online_orders', 'edit') || hasPerm('tables', 'delete') || hasPerm('pos', 'delete'))
+          && canAccessBranch(existing().branchId)
+          && existing().status == 'cancelled')
+      );
     }
 
     match /orders/{orderId} {
@@ -1094,7 +1104,12 @@ service cloud.firestore {
         isOwner() ||
         ((hasPerm('online_orders', 'edit') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('finance', 'edit') || hasPerm('kds', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
-      allow delete: if isValidId(orderId) && isOwner();
+      allow delete: if isValidId(orderId) && (
+        isOwner() ||
+        ((hasPerm('online_orders', 'delete') || hasPerm('online_orders', 'edit') || hasPerm('pos', 'delete'))
+          && canAccessBranch(existing().branchId)
+          && existing().status == 'cancelled')
+      );
     }
 
     match /kitchenTickets/{ticketId} {

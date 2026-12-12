@@ -25,6 +25,7 @@ import {
   googleProvider,
   handleFirestoreError,
   isQuotaExceededError,
+  onQuotaExceeded,
   OperationType,
   stripUndefined,
   testConnection,
@@ -115,6 +116,7 @@ import { buildAutoRecipeDraft } from '../utils/autoRecipe';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { playNewOrderSound, playOrderReadySound } from '../utils/soundAlerts';
 import { translateEnglishToLao, translateLaoToEnglish } from '../utils/laoTranslator';
+import { shareKeyToDisplayParams, supportsDocumentPip, type ShareScreenKey } from '../utils/displayLinks';
 
 const LEGACY_BRAND_NAMES = new Set(['SabaiBistro & Café', 'ສະບາຍບິສໂທຣ & ຄາເຟ່', 'SabaiBistro', 'ສະບາຍບິສໂທຣ']);
 
@@ -164,6 +166,7 @@ const SOUND_MUTE_NEW_KEY = 'sabaibistro_mute_new_order_v1';
 const SOUND_MUTE_READY_KEY = 'sabaibistro_mute_ready_order_v1';
 export const CUSTOMER_DISPLAY_CHANNEL_NAME = 'tld_customer_display_v1';
 export const CUSTOMER_DISPLAY_STORAGE_PREFIX = 'tld_customer_display_state_';
+export const KDS_SYNC_CHANNEL_NAME = 'tld_kds_sync_v1';
 
 function tsToMs(val: unknown): number {
   if (!val) return Date.now();
@@ -369,6 +372,21 @@ interface CafeContextValue {
   setDisplayMode: (m: DisplayScreenMode) => void;
   displayStation: DisplayStationParam;
   displayBranchId: string;
+  enterDisplayScreen: (mode: DisplayScreenMode, station?: DisplayStationParam, branchId?: string) => void;
+  exitDisplayScreen: () => void;
+  screenModalState: { open: boolean; mode: ShareScreenKey };
+  openScreenModal: (mode?: ShareScreenKey) => void;
+  closeScreenModal: () => void;
+  detachedScreen: {
+    key: ShareScreenKey;
+    mode: 'customer' | 'kds' | 'tables';
+    station: DisplayStationParam;
+    branchId: string;
+    containerEl: HTMLElement;
+    pipWindow: Window;
+  } | null;
+  launchDetachedWindow: (key: ShareScreenKey, branchId?: string) => Promise<boolean>;
+  closeDetachedWindow: () => void;
   activeView: ModuleKey;
   setActiveView: (v: ModuleKey) => void;
   posRequestedTableId: string | null;
@@ -621,6 +639,8 @@ interface CafeContextValue {
   updateOnlineOrderStatus: (onlineOrder: OnlineOrder, nextStatus: OnlineOrderStatus, verifyPayment?: boolean) => Promise<Order | null>;
   confirmOnlineOrderCustomer: (onlineOrderId: string) => Promise<void>;
   issueOnlineOrderReceipt: (onlineOrder: OnlineOrder) => Promise<void>;
+  deleteCancelledOnlineOrder: (onlineOrder: OnlineOrder) => Promise<void>;
+  deleteCancelledReservation: (res: TableReservation) => Promise<void>;
   updateKitchenTicketStatus: (ticket: KitchenTicket, status: KitchenTicket['status'], printed?: boolean) => Promise<void>;
 
   ensureDefaultBranchAccount: (branchId: string) => Promise<Account | null>;
@@ -741,7 +761,9 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const langRef = useRef<LanguageCode>(lang);
   useEffect(() => {
+    langRef.current = lang;
     if (typeof window !== 'undefined') {
       window.localStorage.setItem('sabaibistro_lang', lang);
       document.documentElement.lang = lang;
@@ -756,7 +778,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     }
     return 'none';
   });
-  const [displayStation] = useState<DisplayStationParam>(() => {
+  const [displayStation, setDisplayStation] = useState<DisplayStationParam>(() => {
     if (typeof window !== 'undefined') {
       const st = new URLSearchParams(window.location.search).get('station');
       if (st === 'kitchen' || st === 'bar' || st === 'dessert' || st === 'bar_dessert' || st === 'all') {
@@ -765,13 +787,58 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     }
     return 'all';
   });
-  const [displayBranchId] = useState<string>(() => {
+  const [displayBranchId, setDisplayBranchId] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       const br = new URLSearchParams(window.location.search).get('branch');
       return isValidFirestoreId(br, 64);
     }
     return '';
   });
+  const [screenModalState, setScreenModalState] = useState<{ open: boolean; mode: ShareScreenKey }>({
+    open: false,
+    mode: 'cfd',
+  });
+  const [detachedScreen, setDetachedScreen] = useState<{
+    key: ShareScreenKey;
+    mode: 'customer' | 'kds' | 'tables';
+    station: DisplayStationParam;
+    branchId: string;
+    containerEl: HTMLElement;
+    pipWindow: Window;
+  } | null>(null);
+  const detachedWinRef = useRef<Window | null>(null);
+
+  const openScreenModal = useCallback((mode: ShareScreenKey = 'cfd') => {
+    setScreenModalState({ open: true, mode });
+  }, []);
+
+  const closeScreenModal = useCallback(() => {
+    setScreenModalState((prev) => ({ ...prev, open: false }));
+  }, []);
+
+  const closeDetachedWindow = useCallback(() => {
+    if (detachedWinRef.current && !detachedWinRef.current.closed) {
+      try {
+        detachedWinRef.current.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+    detachedWinRef.current = null;
+    setDetachedScreen(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (detachedWinRef.current && !detachedWinRef.current.closed) {
+        try {
+          detachedWinRef.current.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
 
   const [appSurface, setAppSurfaceState] = useState<AppSurface>(() => {
     if (typeof window !== 'undefined') {
@@ -816,6 +883,15 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [quotaExceededError, setQuotaExceededError] = useState(false);
+  const quotaExceededRef = useRef(false);
+  useEffect(() => {
+    quotaExceededRef.current = quotaExceededError;
+  }, [quotaExceededError]);
+  useEffect(() => {
+    return onQuotaExceeded(() => {
+      setQuotaExceededError(true);
+    });
+  }, []);
   const dismissQuotaError = useCallback(() => setQuotaExceededError(false), []);
 
   const [soundMuteNewOrder, setSoundMuteNewOrderState] = useState<boolean>(() => {
@@ -867,6 +943,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
   const [onlineOrdersReady, setOnlineOrdersReady] = useState(false);
   const [resReady, setResReady] = useState(false);
   const [kdsReady, setKdsReady] = useState(false);
+  const [recipesReady, setRecipesReady] = useState(false);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [cashShifts, setCashShifts] = useState<CashShift[]>([]);
@@ -1103,7 +1180,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const seedInitialDataIfEmpty = useCallback(async () => {
-    if (!auth.currentUser) return;
+    if (!auth.currentUser || quotaExceededRef.current) return;
     let flaggedSeeded = false;
     try {
       flaggedSeeded = typeof window !== 'undefined' && window.localStorage.getItem(SEEDED_FLAG_KEY) === '1';
@@ -1127,7 +1204,8 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         const accCheck = await getDocs(query(collection(db, 'accounts'), limit(1)));
         if (!accCheck.empty) return;
         if (typeof window !== 'undefined') window.localStorage.removeItem(SEEDED_FLAG_KEY);
-      } catch {
+      } catch (err) {
+        if (isQuotaExceededError(err)) setQuotaExceededError(true);
         return;
       }
     } else if (flaggedSeeded && branchSnap.empty) {
@@ -1167,47 +1245,58 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
           }
           window.localStorage.setItem(migratedKey, '1');
         }
-      } catch {
-        // ignore storage errors
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          setQuotaExceededError(true);
+          return;
+        }
       }
 
-      // Ensure non-PII publicTables mirror exists for all existing dining tables
+      // Ensure non-PII publicTables mirror exists for all existing dining tables (once per browser)
       try {
-        const [tblSnapExisting, pubTblSnapExisting] = await Promise.all([
-          getDocs(collection(db, 'tables')),
-          getDocs(collection(db, 'publicTables')),
-        ]);
-        const pubIds = new Set(pubTblSnapExisting.docs.map((d) => d.id));
-        const backfillBatch = writeBatch(db);
-        let backfillCount = 0;
-        for (const tDoc of tblSnapExisting.docs) {
-          if (pubIds.has(tDoc.id)) continue;
-          const t = tDoc.data() as Omit<DiningTable, 'id'>;
-          const cleanNameEn = (t.name || autoTranslateTableName(t.nameLo || '', 'en') || t.code).trim().slice(0, 60);
-          const cleanNameLo = (t.nameLo || autoTranslateTableName(cleanNameEn, 'lo') || cleanNameEn).trim().slice(0, 60);
-          const cleanZoneEn = (t.zone || autoTranslateTableZone(t.zoneLo || '', 'en') || 'Indoor Café').trim().slice(0, 60);
-          const cleanZoneLo = (t.zoneLo || autoTranslateTableZone(cleanZoneEn, 'lo') || cleanZoneEn).trim().slice(0, 60);
-          backfillBatch.set(doc(db, 'publicTables', tDoc.id), {
-            branchId: t.branchId,
-            code: t.code,
-            name: cleanNameEn,
-            nameLo: cleanNameLo,
-            zone: cleanZoneEn,
-            zoneLo: cleanZoneLo,
-            seats: Number(t.seats || 4),
-            status: t.status || 'available',
-            reservedDate: t.status === 'reserved' ? t.reservation?.date || '' : '',
-            reservedTime: t.status === 'reserved' ? t.reservation?.time || '' : '',
-            reservedGuests: t.status === 'reserved' ? Number(t.reservation?.guests || 0) : 0,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          backfillCount++;
-        }
-        if (backfillCount > 0) {
-          await backfillBatch.commit();
+        const pubTblKey = 'sabaibistro_migrated_pubtables_v1';
+        if (typeof window !== 'undefined' && !window.localStorage.getItem(pubTblKey)) {
+          const [tblSnapExisting, pubTblSnapExisting] = await Promise.all([
+            getDocs(collection(db, 'tables')),
+            getDocs(collection(db, 'publicTables')),
+          ]);
+          const pubIds = new Set(pubTblSnapExisting.docs.map((d) => d.id));
+          const backfillBatch = writeBatch(db);
+          let backfillCount = 0;
+          for (const tDoc of tblSnapExisting.docs) {
+            if (pubIds.has(tDoc.id)) continue;
+            const t = tDoc.data() as Omit<DiningTable, 'id'>;
+            const cleanNameEn = (t.name || autoTranslateTableName(t.nameLo || '', 'en') || t.code).trim().slice(0, 60);
+            const cleanNameLo = (t.nameLo || autoTranslateTableName(cleanNameEn, 'lo') || cleanNameEn).trim().slice(0, 60);
+            const cleanZoneEn = (t.zone || autoTranslateTableZone(t.zoneLo || '', 'en') || 'Indoor Café').trim().slice(0, 60);
+            const cleanZoneLo = (t.zoneLo || autoTranslateTableZone(cleanZoneEn, 'lo') || cleanZoneEn).trim().slice(0, 60);
+            backfillBatch.set(doc(db, 'publicTables', tDoc.id), {
+              branchId: t.branchId,
+              code: t.code,
+              name: cleanNameEn,
+              nameLo: cleanNameLo,
+              zone: cleanZoneEn,
+              zoneLo: cleanZoneLo,
+              seats: Number(t.seats || 4),
+              status: t.status || 'available',
+              reservedDate: t.status === 'reserved' ? t.reservation?.date || '' : '',
+              reservedTime: t.status === 'reserved' ? t.reservation?.time || '' : '',
+              reservedGuests: t.status === 'reserved' ? Number(t.reservation?.guests || 0) : 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            backfillCount++;
+          }
+          if (backfillCount > 0) {
+            await backfillBatch.commit();
+          }
+          window.localStorage.setItem(pubTblKey, '1');
         }
       } catch (err) {
+        if (isQuotaExceededError(err)) {
+          setQuotaExceededError(true);
+          return;
+        }
         console.warn('Public tables backfill skipped:', err);
       }
 
@@ -1686,9 +1775,9 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
           console.warn(`Firestore quota exceeded during auth bootstrap (${step})`);
           setQuotaExceededError(true);
           setAuthError(
-            lang === 'lo'
-              ? 'ໂຄຕ້າອ່ານຂໍ້ມູນຟຣີ Firestore ປະຈຳວັນເຕັມແລ້ວ — ລໍຖ້າ Reset ຫຼື ອັບເກຣດແຜນ Blaze'
-              : 'Firestore daily free-tier read quota exceeded — waiting for daily reset or Blaze upgrade',
+            langRef.current === 'lo'
+              ? 'ໂຄຕ້າອ່ານ/ຂຽນຂໍ້ມູນຟຣີ Firestore ປະຈຳວັນເຕັມແລ້ວ — ລໍຖ້າ Reset ຫຼື ອັບເກຣດແຜນ Blaze'
+              : 'Firestore daily free-tier quota exceeded — waiting for daily reset or Blaze upgrade',
           );
           setAccessStatus('signed_out');
           return;
@@ -1699,7 +1788,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return () => unsub();
-  }, [lang, seedInitialDataIfEmpty]);
+  }, [seedInitialDataIfEmpty]);
 
   // Real-time staff permissions, branch assignment, and active status sync
   useEffect(() => {
@@ -1772,7 +1861,10 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
 
   // Staff Firestore Listeners (strictly gated by permissions + branchId query + primitive deps!)
   useEffect(() => {
-    if (accessStatus !== 'ready' || !userUid) return;
+    if (accessStatus !== 'ready' || !userUid) {
+      setRecipesReady(false);
+      return;
+    }
 
     const unsubs: (() => void)[] = [];
     const branchConstraint = !isOwner && userBranchId !== 'all' ? [where('branchId', '==', userBranchId)] : [];
@@ -1816,8 +1908,12 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       colName: string,
       setter: React.Dispatch<React.SetStateAction<T[]>>,
       allowed: boolean,
+      onFirstSnap?: () => void,
     ) => {
-      if (!allowed) return;
+      if (!allowed) {
+        onFirstSnap?.();
+        return;
+      }
       unsubs.push(
         onSnapshot(
           collection(db, colName),
@@ -1829,13 +1925,19 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
                 createdAtMs: tsToMs(d.data().createdAt),
               })) as unknown as T[],
             );
+            onFirstSnap?.();
           },
           (err) => quotaSafeErrorHandler(err, OperationType.LIST, colName),
         ),
       );
     };
 
-    subGlobalCol<Recipe>('recipes', setRecipes, can('recipes', 'view') || can('pos', 'create') || can('online_orders', 'edit'));
+    subGlobalCol<Recipe>(
+      'recipes',
+      setRecipes,
+      can('recipes', 'view') || can('pos', 'create') || can('online_orders', 'edit'),
+      () => setRecipesReady(true),
+    );
     subGlobalCol<Ingredient>(
       'ingredients',
       setIngredients,
@@ -2039,11 +2141,11 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [accessStatus, kdsReady, kitchenTickets, lang, selectedBranchId, settings.soundAlerts, soundMuteNewOrder, soundMuteReady]);
 
-  // Automatically generate missing recipes & sync standard WAC cost for any existing menu item
+  // Automatically generate missing recipes & sync standard WAC cost only after recipes listener has loaded
   useEffect(() => {
-    if (accessStatus !== 'ready' || !auth.currentUser) return;
+    if (accessStatus !== 'ready' || !auth.currentUser || !recipesReady || quotaExceededError) return;
     if (!(isOwner || can('recipes', 'edit') || can('menu', 'edit'))) return;
-    if (products.length === 0) return;
+    if (products.length === 0 || ingredients.length === 0) return;
 
     const missing = products.filter(
       (p) => !recipes.some((r) => r.productId === p.id) && !autoRecipeAttemptedRef.current.has(p.id),
@@ -2057,27 +2159,40 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     void (async () => {
       try {
         for (const prod of missing) {
+          if (quotaExceededRef.current) break;
           const draft = buildAutoRecipeDraft(prod, categories, ingredients);
           if (draft.items.length === 0) continue;
-          const recId = makeId('rec');
-          await setDoc(doc(db, 'recipes', recId), {
-            productId: prod.id,
-            items: draft.items,
-            totalCost: Number(draft.totalCost),
-            note: draft.note,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          await updateDoc(doc(db, 'products', prod.id), {
-            cost: Number(draft.totalCost),
-            updatedAt: serverTimestamp(),
-          });
+          const safeProdId = sanitizeDocId(prod.id).slice(0, 64);
+          if (!safeProdId) continue;
+          const recId = `rec_${safeProdId}`;
+          const recRef = doc(db, 'recipes', recId);
+          const existingRec = await getDoc(recRef);
+          if (!existingRec.exists()) {
+            await setDoc(recRef, {
+              productId: prod.id,
+              items: draft.items,
+              totalCost: Number(draft.totalCost),
+              note: draft.note,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          if (Number(prod.cost || 0) !== Number(draft.totalCost)) {
+            await updateDoc(doc(db, 'products', prod.id), {
+              cost: Number(draft.totalCost),
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
       } catch (err) {
+        if (isQuotaExceededError(err)) {
+          setQuotaExceededError(true);
+          return;
+        }
         console.warn('Background auto-recipe sync skipped:', err);
       }
     })();
-  }, [accessStatus, can, categories, ingredients, isOwner, products, recipes]);
+  }, [accessStatus, can, categories, ingredients, isOwner, products, quotaExceededError, recipes, recipesReady]);
 
   const effectiveBranchId = useMemo(() => {
     if (selectedBranchId !== 'all' && branches.some((b) => b.id === selectedBranchId)) {
@@ -2090,6 +2205,191 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     }
     return branches[0]?.id || 'branch_vte';
   }, [branches, selectedBranchId, userProfile]);
+
+  const enterDisplayScreen = useCallback(
+    (mode: DisplayScreenMode, station: DisplayStationParam = 'all', branchId?: string) => {
+      const cleanBr = sanitizeBranchDocId(branchId || effectiveBranchId);
+      setDisplayMode(mode);
+      setDisplayStation(station);
+      if (cleanBr) setDisplayBranchId(cleanBr);
+      if (mode === 'kds') {
+        setAppSurfaceState('staff');
+      }
+      if (typeof window !== 'undefined') {
+        try {
+          const url = new URL(window.location.href);
+          if (mode === 'none') {
+            url.searchParams.delete('display');
+            url.searchParams.delete('station');
+          } else {
+            url.searchParams.set('display', mode);
+            if (mode === 'kds') {
+              url.searchParams.set('station', station);
+            } else {
+              url.searchParams.delete('station');
+            }
+            if (cleanBr) url.searchParams.set('branch', cleanBr);
+          }
+          window.history.replaceState({}, '', url.toString());
+        } catch {
+          // ignore history errors
+        }
+      }
+    },
+    [effectiveBranchId],
+  );
+
+  const exitDisplayScreen = useCallback(() => {
+    setDisplayMode('none');
+    setDisplayStation('all');
+    setAppSurfaceState('staff');
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('display');
+        url.searchParams.delete('station');
+        url.searchParams.set('mode', 'staff');
+        window.history.replaceState({}, '', url.toString());
+      } catch {
+        // ignore history errors
+      }
+    }
+  }, []);
+
+  const launchDetachedWindow = useCallback(
+    async (key: ShareScreenKey, branchId?: string): Promise<boolean> => {
+      if (!supportsDocumentPip()) return false;
+      const mapped = shareKeyToDisplayParams(key);
+      if (mapped.mode === 'none') return false;
+      const cleanBr = sanitizeBranchDocId(branchId || effectiveBranchId) || effectiveBranchId;
+      try {
+        const pipApi = (
+          window as unknown as {
+            documentPictureInPicture: {
+              requestWindow: (opts?: { width?: number; height?: number }) => Promise<Window>;
+            };
+          }
+        ).documentPictureInPicture;
+        if (detachedWinRef.current && !detachedWinRef.current.closed) {
+          try {
+            detachedWinRef.current.close();
+          } catch {
+            // ignore
+          }
+        }
+        const pipWin = await pipApi.requestWindow({ width: 1120, height: 740 });
+        pipWin.document.title = 'Restaurant and SD Coffee TLD — External Display';
+        pipWin.document.body.className = 'm-0 p-0 bg-[#FAF7F2] text-[#1A241E]';
+
+        // Try placing directly onto extended HDMI/USB Monitor 2 if browser grants Window Management
+        try {
+          const screenWin = window as unknown as {
+            getScreenDetails?: () => Promise<{
+              screens: Array<{
+                isPrimary: boolean;
+                availLeft: number;
+                availTop: number;
+                availWidth: number;
+                availHeight: number;
+              }>;
+            }>;
+          };
+          if (typeof screenWin.getScreenDetails === 'function') {
+            const details = await screenWin.getScreenDetails();
+            const extScreen = details.screens.find((s) => !s.isPrimary);
+            if (extScreen) {
+              const targetW = Math.min(1280, Math.max(800, extScreen.availWidth - 48));
+              const targetH = Math.min(820, Math.max(600, extScreen.availHeight - 48));
+              pipWin.resizeTo(targetW, targetH);
+              pipWin.moveTo(extScreen.availLeft + 24, extScreen.availTop + 24);
+            }
+          }
+        } catch {
+          // Window Management optional; user can drag window onto Monitor 2
+        }
+
+        // Clone styles into detached window so Tailwind and custom fonts render cleanly
+        for (const sheet of Array.from(document.styleSheets)) {
+          try {
+            if (sheet.href) {
+              const link = pipWin.document.createElement('link');
+              link.rel = 'stylesheet';
+              link.href = sheet.href;
+              pipWin.document.head.appendChild(link);
+            } else if (sheet.cssRules) {
+              const style = pipWin.document.createElement('style');
+              style.textContent = Array.from(sheet.cssRules)
+                .map((r) => r.cssText)
+                .join('\n');
+              pipWin.document.head.appendChild(style);
+            }
+          } catch {
+            // Fallback for cross-origin stylesheet rules: copy <link> href if present
+            if (sheet.ownerNode instanceof HTMLLinkElement && sheet.ownerNode.href) {
+              const link = pipWin.document.createElement('link');
+              link.rel = 'stylesheet';
+              link.href = sheet.ownerNode.href;
+              pipWin.document.head.appendChild(link);
+            }
+          }
+        }
+        const mountEl = pipWin.document.createElement('div');
+        mountEl.id = 'tld-detached-screen-root';
+        mountEl.className = 'min-h-screen w-full';
+        pipWin.document.body.appendChild(mountEl);
+
+        detachedWinRef.current = pipWin;
+        pipWin.addEventListener('pagehide', () => {
+          detachedWinRef.current = null;
+          setDetachedScreen((prev) => (prev?.pipWindow === pipWin ? null : prev));
+        });
+
+        setDetachedScreen({
+          key,
+          mode: mapped.mode,
+          station: mapped.station,
+          branchId: cleanBr,
+          containerEl: mountEl,
+          pipWindow: pipWin,
+        });
+        return true;
+      } catch (err) {
+        console.warn('Detached Picture-in-Picture window unavailable:', err);
+        return false;
+      }
+    },
+    [effectiveBranchId],
+  );
+
+  // Sync KDS tickets across same-PC windows via BroadcastChannel for instant wired display updates
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+    if (accessStatus !== 'ready') return;
+    try {
+      const ch = new BroadcastChannel(KDS_SYNC_CHANNEL_NAME);
+      ch.postMessage({ type: 'kds_tickets_snapshot', tickets: kitchenTickets, sentAt: Date.now() });
+      ch.close();
+    } catch {
+      // ignore BroadcastChannel errors
+    }
+  }, [accessStatus, kitchenTickets]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+    if (displayMode !== 'kds' && !detachedScreen) return;
+    const ch = new BroadcastChannel(KDS_SYNC_CHANNEL_NAME);
+    ch.onmessage = (evt: MessageEvent) => {
+      const msg = evt.data as { type?: string; tickets?: KitchenTicket[] } | undefined;
+      if (msg?.type === 'kds_tickets_snapshot' && Array.isArray(msg.tickets)) {
+        setKitchenTickets((prev) => {
+          const prevJson = JSON.stringify(prev.map((t) => `${t.id}:${t.status}:${t.printed}`));
+          const nextJson = JSON.stringify(msg.tickets!.map((t) => `${t.id}:${t.status}:${t.printed}`));
+          return prevJson === nextJson ? prev : msg.tickets!;
+        });
+      }
+    };
+    return () => ch.close();
+  }, [detachedScreen, displayMode]);
 
   const logAudit = useCallback(
     async (branchId: string, action: string, entityType: string, entityId: string, details: string) => {
@@ -7187,6 +7487,63 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     [customers, lang, settings.baseCurrency, settings.exchangeRates, settings.loyaltyConfig, showToast],
   );
 
+  const deleteCancelledOnlineOrder = useCallback(
+    async (onlineOrder: OnlineOrder) => {
+      if (!auth.currentUser || onlineOrder.status !== 'cancelled') return;
+      try {
+        await deleteDoc(doc(db, 'onlineOrders', onlineOrder.id));
+        await logAudit(
+          onlineOrder.branchId,
+          'delete_cancelled_online_order',
+          'onlineOrder',
+          onlineOrder.id,
+          `Deleted cancelled online order ${onlineOrder.orderNumber} (${onlineOrder.customerName})`,
+        );
+        showToast(
+          lang === 'lo'
+            ? `ລົບອໍເດີທີ່ຍົກເລີກ ${onlineOrder.orderNumber} ອອກແລ້ວ`
+            : `Deleted cancelled order ${onlineOrder.orderNumber}`,
+          'success',
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `onlineOrders/${onlineOrder.id}`);
+      }
+    },
+    [lang, logAudit, showToast],
+  );
+
+  const deleteCancelledReservation = useCallback(
+    async (res: TableReservation) => {
+      if (!auth.currentUser || res.status !== 'cancelled') return;
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'tableReservations', res.id));
+        const slotRef = doc(db, 'publicTableSlots', res.id);
+        const slotSnap = await getDoc(slotRef);
+        if (slotSnap.exists() && slotSnap.data()?.status === 'cancelled') {
+          batch.delete(slotRef);
+        }
+        await batch.commit();
+        await logAudit(
+          res.branchId,
+          'delete_cancelled_reservation',
+          'tableReservation',
+          res.id,
+          `Deleted cancelled reservation ${res.reservationNumber} (${res.guestName})`,
+        );
+        showToast(
+          lang === 'lo'
+            ? `ລົບລາຍການຈອງທີ່ຍົກເລີກ ${res.reservationNumber} ອອກແລ້ວ`
+            : `Deleted cancelled reservation ${res.reservationNumber}`,
+          'success',
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `tableReservations/${res.id}`);
+      }
+    },
+    [lang, logAudit, showToast],
+  );
+
   const updateKitchenTicketStatus = useCallback(
     async (ticket: KitchenTicket, status: KitchenTicket['status'], printed?: boolean) => {
       try {
@@ -8277,14 +8634,28 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // 2) Cross-device tablet/screen sync via Firestore (debounced to preserve quota)
-      if (!auth.currentUser) return;
-      const uid = auth.currentUser.uid;
-      if (customerDisplayTimerRef.current !== null && typeof window !== 'undefined') {
-        window.clearTimeout(customerDisplayTimerRef.current);
-      }
+      // 2) Cross-device tablet/screen sync via Firestore (debounced >= 1s, skip redundant idle/mount & quota errors)
+      if (!auth.currentUser || quotaExceededRef.current) return;
       if (typeof window !== 'undefined') {
+        const fsSigKey = `tld_cd_fs_sig_${cleanBranchId}`;
+        const fsStatusKey = `tld_cd_fs_status_${cleanBranchId}`;
+        try {
+          const prevFsSig = window.sessionStorage.getItem(fsSigKey) || '';
+          const prevFsStatus = window.sessionStorage.getItem(fsStatusKey) || '';
+          if (prevFsSig === sig) return;
+          // Skip writing an initial 'idle' document on page mount if Firestore display wasn't showing an active bill
+          if (normalized.status === 'idle' && (!prevFsStatus || prevFsStatus === 'idle')) {
+            return;
+          }
+        } catch {
+          // ignore sessionStorage errors
+        }
+        const uid = auth.currentUser.uid;
+        if (customerDisplayTimerRef.current !== null) {
+          window.clearTimeout(customerDisplayTimerRef.current);
+        }
         customerDisplayTimerRef.current = window.setTimeout(() => {
+          if (quotaExceededRef.current) return;
           void setDoc(doc(db, 'customerDisplays', cleanBranchId), {
             branchId: normalized.branchId,
             branchName: normalized.branchName,
@@ -8308,10 +8679,22 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             updatedAtMs: normalized.updatedAtMs,
             updatedByUid: uid,
             updatedAt: serverTimestamp(),
-          }).catch((err) => {
-            console.warn('Customer display Firestore sync skipped:', err);
-          });
-        }, 280);
+          })
+            .then(() => {
+              try {
+                window.sessionStorage.setItem(fsSigKey, sig);
+                window.sessionStorage.setItem(fsStatusKey, normalized.status);
+              } catch {
+                // ignore sessionStorage errors
+              }
+            })
+            .catch((err) => {
+              if (isQuotaExceededError(err)) {
+                setQuotaExceededError(true);
+              }
+              console.warn('Customer display Firestore sync skipped:', err);
+            });
+        }, 1200);
       }
     },
     [settings.exchangeRates],
@@ -8447,6 +8830,14 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     setDisplayMode,
     displayStation,
     displayBranchId,
+    enterDisplayScreen,
+    exitDisplayScreen,
+    screenModalState,
+    openScreenModal,
+    closeScreenModal,
+    detachedScreen,
+    launchDetachedWindow,
+    closeDetachedWindow,
     activeView,
     setActiveView,
     posRequestedTableId,
@@ -8589,6 +8980,8 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     updateOnlineOrderStatus,
     confirmOnlineOrderCustomer,
     issueOnlineOrderReceipt,
+    deleteCancelledOnlineOrder,
+    deleteCancelledReservation,
     updateKitchenTicketStatus,
 
     ensureDefaultBranchAccount,

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { AuthGate } from './components/AuthGate';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CustomerDisplayView } from './components/CustomerDisplayView';
@@ -21,6 +22,7 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { RecipesView } from './components/RecipesView';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
+import { ShareQrModal } from './components/ShareQrModal';
 import { TablesView } from './components/TablesView';
 import { NAV_ITEMS } from './constants/i18n';
 import { CafeProvider, useCafe } from './context/CafeContext';
@@ -32,6 +34,9 @@ function AppContent() {
     appSurface,
     displayMode,
     displayStation,
+    detachedScreen,
+    screenModalState,
+    closeScreenModal,
     can,
     setActiveView,
     lang,
@@ -52,12 +57,36 @@ function AppContent() {
     }
   }, [accessStatus, activeView, can, displayMode, setActiveView]);
 
+  const detachedPortal =
+    detachedScreen && detachedScreen.containerEl
+      ? createPortal(
+          detachedScreen.mode === 'customer' ? (
+            <CustomerDisplayView inDetachedWindow />
+          ) : detachedScreen.mode === 'tables' ? (
+            <LiveTableBoardView inDetachedWindow />
+          ) : (
+            <KdsView initialStation={detachedScreen.station} standalone inDetachedWindow />
+          ),
+          detachedScreen.containerEl,
+        )
+      : null;
+
   if (displayMode === 'customer') {
-    return <CustomerDisplayView />;
+    return (
+      <>
+        <CustomerDisplayView />
+        {detachedPortal}
+      </>
+    );
   }
 
   if (displayMode === 'tables') {
-    return <LiveTableBoardView />;
+    return (
+      <>
+        <LiveTableBoardView />
+        {detachedPortal}
+      </>
+    );
   }
 
   if (displayMode === 'kds') {
@@ -80,12 +109,23 @@ function AppContent() {
         <KdsView initialStation={displayStation} standalone />
         <ConfirmModal />
         <PrintModal />
+        {detachedPortal}
       </>
     );
   }
 
   if (appSurface === 'online_store') {
-    return <PublicOrderingView />;
+    return (
+      <>
+        <PublicOrderingView />
+        <ShareQrModal
+          open={screenModalState.open}
+          initialMode={screenModalState.mode}
+          onClose={closeScreenModal}
+        />
+        {detachedPortal}
+      </>
+    );
   }
 
   if (accessStatus !== 'ready') {
@@ -124,6 +164,12 @@ function AppContent() {
       </LayoutShell>
       <ConfirmModal />
       <PrintModal />
+      <ShareQrModal
+        open={screenModalState.open}
+        initialMode={screenModalState.mode}
+        onClose={closeScreenModal}
+      />
+      {detachedPortal}
     </>
   );
 }

@@ -542,12 +542,12 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
               <div className="space-y-1">
                 <div className="font-bold">
                   {lang === 'lo'
-                    ? 'ໂຄຕ້າການອ່ານຂໍ້ມູນຟຣີປະຈຳວັນຂອງຖານຂໍ້ມູນ Firebase ເຕັມແລ້ວ'
-                    : 'Daily Firebase Free Database Read Quota Reached'}
+                    ? 'ໂຄຕ້າອ່ານ/ຂຽນຂໍ້ມູນຟຣີປະຈຳວັນຂອງຖານຂໍ້ມູນ Firebase ເຕັມແລ້ວ'
+                    : 'Daily Firebase Free Read/Write Database Quota Reached'}
                 </div>
                 <p className="text-[11px] text-amber-900">
                   {lang === 'lo'
-                    ? 'ຂໍ້ມູນທີ່ແຄຊໄວ້ໃນເຄື່ອງຍັງເບິ່ງໄດ້ປົກກະຕິ. ລະບົບຈະຣີເຊັດໂຄຕ້າອັດຕະໂນມັດຫຼັງທ່ຽງຄືນຕາມເວລາ Pacific (PT) ຫຼື ທ່ານສາມາດອັບເກຣດເປັນແຜນ Blaze ເພື່ອໃຊ້ງານບໍ່ຈຳກັດ.'
+                    ? 'ຂໍ້ມູນທີ່ແຄຊໄວ້ໃນເຄື່ອງຍັງເບິ່ງໄດ້ປົກກະຕິ. ລະບົບຈະຣີເຊັດໂຄຕ້າອັດຕະໂນມັດຫຼັງທ່ຽງຄືນຕາມເວລາ Pacific (PT) ຫຼື ທ່ານສາມາດອັບເກຣດເປັນແຜນ Blaze ເພື່ອໃຊ້ງານຕໍ່ເນື່ອງ.'
                     : 'Cached data remains viewable offline. Quota resets automatically at midnight Pacific Time, or upgrade to the Blaze plan for higher limits.'}
                 </p>
               </div>

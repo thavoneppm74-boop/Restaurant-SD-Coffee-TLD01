@@ -8,8 +8,10 @@ import {
   MapPin,
   Phone,
   ShoppingBag,
+  Trash2,
   Truck,
   Users,
+  XCircle,
 } from 'lucide-react';
 import {
   labelOnlineOrderStatus,
@@ -21,10 +23,13 @@ import {
   labelTableZone,
 } from '../constants/i18n';
 import { useCafe } from '../context/CafeContext';
+import { formatFirestoreErrorMessage } from '../lib/firebase';
 import type { OnlineOrder, OnlineOrderStatus, TableReservation } from '../types/cafe';
 import { formatDateDMY, formatDateTime, formatMoney } from '../utils/cafeMath';
 
 const FLOW: OnlineOrderStatus[] = ['received', 'confirmed', 'preparing', 'ready', 'delivering', 'completed'];
+
+type OnlineFilter = 'pending' | 'active' | 'cancelled' | 'all';
 
 export function OnlineOrdersView() {
   const {
@@ -36,8 +41,18 @@ export function OnlineOrdersView() {
     tableReservations,
     kitchenTickets,
     settings,
+    isOwner,
+    can,
+    confirm,
+    showToast,
+    deleteCancelledOnlineOrder,
+    deleteCancelledReservation,
   } = useCafe();
-  const [filter, setFilter] = useState<'active' | 'completed' | 'all'>('active');
+  const [filter, setFilter] = useState<OnlineFilter>('pending');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const canDeleteCancelled =
+    isOwner || can('online_orders', 'delete') || can('online_orders', 'edit') || can('pos', 'delete');
 
   const branchOrders = useMemo(
     () =>
@@ -55,36 +70,103 @@ export function OnlineOrdersView() {
     [selectedBranchId, tableReservations],
   );
 
+  const hasOrderKitchenTickets = (o: OnlineOrder) =>
+    Boolean(
+      o.linkedOrderId &&
+        kitchenTickets.some(
+          (t) =>
+            t.status !== 'cancelled' &&
+            (t.orderId === o.linkedOrderId || t.onlineOrderId === o.id),
+        ),
+    );
+
+  const isOrderPending = (o: OnlineOrder) => o.status === 'received' && !hasOrderKitchenTickets(o);
+  const isOrderCancelled = (o: OnlineOrder) => o.status === 'cancelled';
   const isOrderActive = (o: OnlineOrder) =>
-    o.status !== 'cancelled' && (o.status !== 'completed' || o.paymentStatus !== 'verified' || o.receiptIssued === false);
+    !isOrderCancelled(o) &&
+    !isOrderPending(o) &&
+    (o.status !== 'completed' || o.paymentStatus !== 'verified' || o.receiptIssued === false);
+
+  const isResPending = (r: TableReservation) => r.status === 'pending';
+  const isResCancelled = (r: TableReservation) => r.status === 'cancelled';
+  const isResActive = (r: TableReservation) => r.status === 'confirmed' || r.status === 'seated';
 
   const filterCounts = useMemo(() => {
+    const pendingOrders = branchOrders.filter(isOrderPending).length;
+    const pendingRes = branchReservations.filter(isResPending).length;
     const activeOrders = branchOrders.filter(isOrderActive).length;
-    const activeRes = branchReservations.filter((r) => r.status !== 'completed' && r.status !== 'cancelled').length;
-    const doneOrders = branchOrders.filter((o) => !isOrderActive(o)).length;
-    const doneRes = branchReservations.filter((r) => r.status === 'completed' || r.status === 'cancelled').length;
+    const activeRes = branchReservations.filter(isResActive).length;
+    const cancelledOrders = branchOrders.filter(isOrderCancelled).length;
+    const cancelledRes = branchReservations.filter(isResCancelled).length;
     return {
+      pending: pendingOrders + pendingRes,
       active: activeOrders + activeRes,
-      completed: doneOrders + doneRes,
+      cancelled: cancelledOrders + cancelledRes,
       all: branchOrders.length + branchReservations.length,
     };
-  }, [branchOrders, branchReservations]);
+  }, [branchOrders, branchReservations, kitchenTickets]);
 
   const visibleOrders = useMemo(() => {
     return branchOrders.filter((o) => {
+      if (filter === 'pending') return isOrderPending(o);
       if (filter === 'active') return isOrderActive(o);
-      if (filter === 'completed') return !isOrderActive(o);
+      if (filter === 'cancelled') return isOrderCancelled(o);
       return true;
     });
-  }, [branchOrders, filter]);
+  }, [branchOrders, filter, kitchenTickets]);
 
   const visibleReservations = useMemo(() => {
     return branchReservations.filter((r) => {
-      if (filter === 'active') return r.status !== 'completed' && r.status !== 'cancelled';
-      if (filter === 'completed') return r.status === 'completed' || r.status === 'cancelled';
+      if (filter === 'pending') return isResPending(r);
+      if (filter === 'active') return isResActive(r);
+      if (filter === 'cancelled') return isResCancelled(r);
       return true;
     });
   }, [branchReservations, filter]);
+
+  const handleDeleteCancelledOrder = async (ord: OnlineOrder) => {
+    if (!canDeleteCancelled || ord.status !== 'cancelled' || deletingId === ord.id) return;
+    const ok = await confirm({
+      title: lang === 'lo' ? 'ລົບອໍເດີທີ່ຍົກເລີກ' : 'Delete Cancelled Order',
+      message:
+        lang === 'lo'
+          ? `ຕ້ອງການລົບອໍເດີ ${ord.orderNumber} (${ord.customerName}) ອອກຈາກລາຍການຖາວອນບໍ່?`
+          : `Permanently delete cancelled order ${ord.orderNumber} (${ord.customerName})?`,
+      confirmLabel: lang === 'lo' ? 'ລົບອອກ' : 'Delete',
+      danger: true,
+    });
+    if (!ok) return;
+    setDeletingId(ord.id);
+    try {
+      await deleteCancelledOnlineOrder(ord);
+    } catch (err) {
+      showToast(formatFirestoreErrorMessage(err, lang), 'error');
+    } finally {
+      setDeletingId((prev) => (prev === ord.id ? null : prev));
+    }
+  };
+
+  const handleDeleteCancelledReservation = async (res: TableReservation) => {
+    if (!canDeleteCancelled || res.status !== 'cancelled' || deletingId === res.id) return;
+    const ok = await confirm({
+      title: lang === 'lo' ? 'ລົບການຈອງທີ່ຍົກເລີກ' : 'Delete Cancelled Reservation',
+      message:
+        lang === 'lo'
+          ? `ຕ້ອງການລົບການຈອງ ${res.reservationNumber} (${res.guestName}) ອອກຈາກລາຍການຖາວອນບໍ່?`
+          : `Permanently delete cancelled reservation ${res.reservationNumber} (${res.guestName})?`,
+      confirmLabel: lang === 'lo' ? 'ລົບອອກ' : 'Delete',
+      danger: true,
+    });
+    if (!ok) return;
+    setDeletingId(res.id);
+    try {
+      await deleteCancelledReservation(res);
+    } catch (err) {
+      showToast(formatFirestoreErrorMessage(err, lang), 'error');
+    } finally {
+      setDeletingId((prev) => (prev === res.id ? null : prev));
+    }
+  };
 
   const renderReservationCard = (res: TableReservation) => {
     const branch = branches.find((b) => b.id === res.branchId);
@@ -96,16 +178,19 @@ export function OnlineOrdersView() {
         ),
     );
     const preOrderQty = (res.preOrderItems || []).reduce((s, it) => s + (it.qty || 0), 0);
+    const isCancelled = res.status === 'cancelled';
 
     return (
       <div
         key={res.id}
         className={`rounded-2xl p-3.5 xl:p-4 space-y-2.5 xl:space-y-3 min-w-0 overflow-hidden ${
-          res.status === 'pending'
-            ? 'surface-amber'
-            : res.status === 'confirmed' || res.status === 'seated'
-              ? 'surface-sky'
-              : 'surface-card'
+          isCancelled
+            ? 'border-2 border-red-300 bg-gradient-to-br from-white via-[#FFF7F7] to-[#FEE2E2] shadow-xs'
+            : res.status === 'pending'
+              ? 'surface-amber'
+              : res.status === 'confirmed' || res.status === 'seated'
+                ? 'surface-sky'
+                : 'surface-card'
         }`}
       >
         <div className="flex items-start justify-between gap-2 border-b border-[#E5DFD3] pb-2.5 min-w-0">
@@ -141,19 +226,20 @@ export function OnlineOrdersView() {
               </span>
             )}
             <span
-              className={`px-2 py-0.5 rounded border text-[10px] xl:text-[11px] font-bold whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] xl:text-[11px] font-bold whitespace-nowrap ${
                 res.status === 'pending'
                   ? 'bg-amber-100 text-amber-800 border-amber-300'
                   : res.status === 'confirmed'
                     ? 'bg-indigo-100 text-indigo-950 border-indigo-300'
                     : res.status === 'seated'
                       ? 'bg-emerald-100 text-[#14532D] border-emerald-300'
-                      : res.status === 'cancelled'
-                        ? 'bg-red-100 text-red-700 border-red-200'
+                      : isCancelled
+                        ? 'bg-red-600 text-white border-red-700'
                         : 'bg-[#FAF7F2] text-[#526056] border-[#E5DFD3]'
               }`}
             >
-              {labelReservationStatus(lang, res.status)}
+              {isCancelled && <XCircle className="w-3 h-3 shrink-0" />}
+              <span>{isCancelled ? (lang === 'lo' ? 'ຍົກເລີກ' : 'Cancelled') : labelReservationStatus(lang, res.status)}</span>
             </span>
           </div>
         </div>
@@ -210,6 +296,26 @@ export function OnlineOrdersView() {
         )}
 
         {res.note && <div className="text-xs text-[#526056]">* {res.note}</div>}
+
+        {isCancelled && (
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-red-200">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-red-700">
+              <XCircle className="w-4 h-4 shrink-0" />
+              <span>{lang === 'lo' ? 'ສະຖານະ: ຍົກເລີກ' : 'Status: Cancelled'}</span>
+            </span>
+            {canDeleteCancelled && (
+              <button
+                type="button"
+                disabled={deletingId === res.id}
+                onClick={() => void handleDeleteCancelledReservation(res)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'lo' ? 'ລົບອອກ' : 'Delete'}</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -217,36 +323,55 @@ export function OnlineOrdersView() {
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <div className="inline-flex items-center gap-1.5 surface-card rounded-2xl p-1.5">
-          {(['active', 'completed', 'all'] as const).map((f) => (
+        <div className="inline-flex flex-wrap items-center gap-1.5 surface-card rounded-2xl p-1.5">
+          {(
+            [
+              {
+                id: 'pending' as const,
+                lo: 'ລໍຖ້າຮັບ',
+                en: 'Pending',
+                badgeCls: 'bg-amber-600 text-white',
+              },
+              {
+                id: 'active' as const,
+                lo: 'ກຳລັງດຳເນີນການ',
+                en: 'In Progress',
+                badgeCls: 'bg-sky-600 text-white',
+              },
+              {
+                id: 'cancelled' as const,
+                lo: 'ຍົກເລີກ',
+                en: 'Cancelled',
+                badgeCls: 'bg-red-600 text-white',
+              },
+              {
+                id: 'all' as const,
+                lo: 'ທັງໝົດ',
+                en: 'All',
+                badgeCls: 'bg-[#526056] text-white',
+              },
+            ] as const
+          ).map((tab) => (
             <button
-              key={f}
+              key={tab.id}
               type="button"
-              onClick={() => setFilter(f)}
+              onClick={() => setFilter(tab.id)}
               className={`px-3 xl:px-3.5 py-2 rounded-xl text-[11px] xl:text-xs font-semibold cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
-                filter === f ? 'btn-primary-grad text-white shadow-sm' : 'text-[#526056] hover:text-[#1A241E]'
+                filter === tab.id
+                  ? tab.id === 'cancelled'
+                    ? 'bg-red-600 text-white shadow-sm'
+                    : 'btn-primary-grad text-white shadow-sm'
+                  : 'text-[#526056] hover:text-[#1A241E]'
               }`}
             >
-              <span>
-                {f === 'active'
-                  ? lang === 'lo'
-                    ? 'ກຳລັງດຳເນີນການ'
-                    : 'Active'
-                  : f === 'completed'
-                    ? lang === 'lo'
-                      ? 'ສຳເລັດ / ຍົກເລີກ'
-                      : 'Completed'
-                    : lang === 'lo'
-                      ? 'ທັງໝົດ'
-                      : 'All'}
-              </span>
-              {filterCounts[f] > 0 && (
+              <span>{lang === 'lo' ? tab.lo : tab.en}</span>
+              {filterCounts[tab.id] > 0 && (
                 <span
                   className={`min-w-[22px] h-[20px] px-1.5 rounded-full inline-flex items-center justify-center tabular-nums text-[11px] font-bold leading-none shrink-0 ${
-                    filter === f ? 'bg-white/20 text-white' : f === 'active' ? 'bg-amber-600 text-white' : 'bg-[#526056] text-white'
+                    filter === tab.id ? 'bg-white/25 text-white' : tab.badgeCls
                   }`}
                 >
-                  {filterCounts[f]}
+                  {filterCounts[tab.id]}
                 </span>
               )}
             </button>
@@ -263,7 +388,7 @@ export function OnlineOrdersView() {
         </div>
       </div>
 
-      {/* Section 1: Online Food & Drink Orders (Read-Only Status View) */}
+      {/* Section 1: Online Food & Drink Orders */}
       <div className="space-y-3">
         <div className="inline-flex items-center gap-2 pt-1">
           <ShoppingBag className="w-4 h-4 text-[#14532D] shrink-0" />
@@ -284,10 +409,11 @@ export function OnlineOrdersView() {
             {lang === 'lo' ? 'ບໍ່ມີອໍເດີສັ່ງອາຫານອອນລາຍໃນໝວດນີ້.' : 'No online food orders in this filter.'}
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-4 pt-1.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1.5">
             {visibleOrders.map((ord) => {
               const branch = branches.find((b) => b.id === ord.branchId);
               const isDelivery = ord.orderType === 'delivery';
+              const isCancelled = ord.status === 'cancelled';
               const linkedPos = ord.linkedOrderId ? orders.find((o) => o.id === ord.linkedOrderId) : undefined;
               const isPaidOrVerified = ord.paymentStatus === 'verified' || linkedPos?.paymentStatus === 'paid';
               const totalOrdQty = ord.items.reduce((s, it) => s + (it.qty || 0), 0);
@@ -305,7 +431,11 @@ export function OnlineOrdersView() {
                 <div
                   key={ord.id}
                   className={`rounded-2xl p-3.5 xl:p-5 space-y-3 xl:space-y-4 min-w-0 overflow-hidden ${
-                    isDelivery ? 'surface-amber' : 'surface-sky'
+                    isCancelled
+                      ? 'border-2 border-red-300 bg-gradient-to-br from-white via-[#FFF7F7] to-[#FEE2E2] shadow-xs'
+                      : isDelivery
+                        ? 'surface-amber'
+                        : 'surface-sky'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2.5 border-b border-[#E5DFD3] pb-2.5 xl:pb-3 min-w-0">
@@ -324,6 +454,12 @@ export function OnlineOrdersView() {
                           {isDelivery ? <Truck className="w-3 h-3" /> : <ShoppingBag className="w-3 h-3" />}
                           <span>{labelOrderType(lang, ord.orderType)}</span>
                         </span>
+                        {isCancelled && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-600 text-white text-[10px] xl:text-[11px] font-bold whitespace-nowrap">
+                            <XCircle className="w-3 h-3 shrink-0" />
+                            <span>{lang === 'lo' ? 'ຍົກເລີກ' : 'Cancelled'}</span>
+                          </span>
+                        )}
                         {branch && (
                           <span className="px-2 py-0.5 rounded bg-white border border-[#E5DFD3] text-[10px] font-semibold text-[#526056] truncate max-w-[120px]">
                             {lang === 'lo' ? branch.nameLo : branch.name}
@@ -361,19 +497,29 @@ export function OnlineOrdersView() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
-                        ord.status === 'cancelled'
-                          ? 'bg-red-100 text-red-800 border-red-300'
+                        isCancelled
+                          ? 'bg-red-600 text-white border-red-700'
                           : ord.status === 'completed' || isKitchenReady
                             ? 'bg-emerald-100 text-emerald-900 border-emerald-400'
-                            : ord.status === 'received'
+                            : isOrderPending(ord)
                               ? 'bg-amber-100 text-amber-900 border-amber-300'
                               : 'bg-blue-100 text-blue-900 border-blue-300'
                       }`}
                     >
-                      <CheckCircle2 className="w-3 h-3" />
-                      <span>{labelOnlineOrderStatus(lang, ord.status)}</span>
+                      {isCancelled ? <XCircle className="w-3.5 h-3.5 shrink-0" /> : <CheckCircle2 className="w-3 h-3 shrink-0" />}
+                      <span>
+                        {isCancelled
+                          ? lang === 'lo'
+                            ? 'ຍົກເລີກ'
+                            : 'Cancelled'
+                          : isOrderPending(ord)
+                            ? lang === 'lo'
+                              ? 'ລໍຖ້າຮັບອໍເດີ'
+                              : 'Pending'
+                            : labelOnlineOrderStatus(lang, ord.status)}
+                      </span>
                     </span>
-                    {ord.status !== 'cancelled' && ord.status !== 'received' && ord.status !== 'completed' && (
+                    {!isCancelled && ord.status !== 'received' && ord.status !== 'completed' && (
                       <span
                         className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
                           isKitchenReady
@@ -462,23 +608,43 @@ export function OnlineOrdersView() {
                     ))}
                   </div>
 
-                  {/* Status Flow Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono-num text-[#526056] pt-1 border-t border-[#E5DFD3]">
-                    {FLOW.map((step) => (
-                      <span
-                        key={step}
-                        className={
-                          ord.status === step
-                            ? 'font-bold text-[#14532D] underline'
-                            : FLOW.indexOf(ord.status) > FLOW.indexOf(step)
-                              ? 'text-[#15803D]'
-                              : ''
-                        }
-                      >
-                        {labelOnlineOrderStatus(lang, step)}
+                  {/* Cancelled Footer with Status & Delete Action, OR Active Status Flow Bar */}
+                  {isCancelled ? (
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-red-200">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-red-700">
+                        <XCircle className="w-4 h-4 shrink-0" />
+                        <span>{lang === 'lo' ? 'ສະຖານະ: ຍົກເລີກ' : 'Status: Cancelled'}</span>
                       </span>
-                    ))}
-                  </div>
+                      {canDeleteCancelled && (
+                        <button
+                          type="button"
+                          disabled={deletingId === ord.id}
+                          onClick={() => void handleDeleteCancelledOrder(ord)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>{lang === 'lo' ? 'ລົບອອກ' : 'Delete'}</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono-num text-[#526056] pt-1 border-t border-[#E5DFD3]">
+                      {FLOW.map((step) => (
+                        <span
+                          key={step}
+                          className={
+                            ord.status === step
+                              ? 'font-bold text-[#14532D] underline'
+                              : FLOW.indexOf(ord.status) > FLOW.indexOf(step)
+                                ? 'text-[#15803D]'
+                                : ''
+                          }
+                        >
+                          {labelOnlineOrderStatus(lang, step)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -486,7 +652,7 @@ export function OnlineOrdersView() {
         )}
       </div>
 
-      {/* Section 2: Online Table Reservations & Pre-Ordered Meals (Read-Only Status View) */}
+      {/* Section 2: Online Table Reservations & Pre-Ordered Meals */}
       <div className="space-y-3 pt-3 border-t border-[#E5DFD3]">
         <div className="inline-flex items-center gap-2 pt-1">
           <Calendar className="w-4 h-4 text-indigo-900 shrink-0" />
@@ -507,7 +673,7 @@ export function OnlineOrdersView() {
             {lang === 'lo' ? 'ບໍ່ມີລາຍການຈອງໂຕະອອນລາຍໃນໝວດນີ້.' : 'No online table reservations in this filter.'}
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-4 pt-1.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1.5">
             {visibleReservations.map((res) => renderReservationCard(res))}
           </div>
         )}
