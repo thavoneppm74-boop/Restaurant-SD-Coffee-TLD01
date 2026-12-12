@@ -64,7 +64,7 @@ import {
   sortTablesByZoneAndNumber,
   sortZoneList,
 } from '../utils/cafeMath';
-import { getShareableBaseUrl } from '../utils/displayLinks';
+import { getShareableBaseUrl, type ShareScreenKey } from '../utils/displayLinks';
 
 interface MultiDraftEntry {
   qty: number;
@@ -103,13 +103,20 @@ function extractCreatedMs(raw: Record<string, unknown>): number {
   return Date.now();
 }
 
-export function PublicOrderingView() {
+export function PublicOrderingView({
+  inDetachedWindow = false,
+  detachedKey = 'customer',
+}: {
+  inDetachedWindow?: boolean;
+  detachedKey?: ShareScreenKey;
+} = {}) {
   const {
     lang,
     setLang,
     displayCurrency,
     setDisplayCurrency,
     setAppSurface,
+    closeDetachedWindow,
     accessStatus,
     can,
     isOwner,
@@ -124,11 +131,13 @@ export function PublicOrderingView() {
     tableReservations: staffReservations,
     placePublicOnlineOrder,
     placePublicTableReservation,
+    detectedLanOrigins,
     quotaExceededError,
     dismissQuotaError,
     toast,
     showToast,
   } = useCafe();
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   const fmtDisplay = (amtInBase: number) =>
     formatMoney(
@@ -205,8 +214,8 @@ export function PublicOrderingView() {
   const headerScrollRef = useRef<HTMLDivElement | null>(null);
 
   const bookingUrl = useMemo(() => {
-    return `${getShareableBaseUrl()}/?order=1#tables`;
-  }, []);
+    return `${getShareableBaseUrl(undefined, detectedLanOrigins[0])}/?order=1#tables`;
+  }, [detectedLanOrigins]);
 
   useEffect(() => {
     if (!bookingUrl) return;
@@ -651,8 +660,9 @@ export function PublicOrderingView() {
   const cartQty = useMemo(() => cart.reduce((s, i) => s + i.qty, 0), [cart]);
 
   const scrollToSection = (sectionId: string) => {
-    if (typeof document === 'undefined') return;
-    const el = document.getElementById(sectionId);
+    const targetDoc = containerRef.current?.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (!targetDoc) return;
+    const el = targetDoc.getElementById(sectionId);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -889,7 +899,7 @@ export function PublicOrderingView() {
   };
 
   return (
-    <div className="min-h-screen w-full max-w-full bg-[#FAF7F2] text-[#1A241E] overflow-x-clip">
+    <div ref={containerRef} className="min-h-screen w-full max-w-full bg-[#FAF7F2] text-[#1A241E] overflow-x-clip">
       {/* Restaurant Webpage Header (Pinned Brand Left + Horizontally Scrollable Controls Right, aligned inside 6-col frame) */}
       <header className="sticky top-0 z-40 w-full max-w-full bg-white/95 backdrop-blur border-b border-[#E5DFD3] overflow-hidden">
         <div className="w-full max-w-none px-3 lg:px-4 h-12 lg:h-14 flex items-center gap-2 lg:gap-3">
@@ -998,14 +1008,25 @@ export function PublicOrderingView() {
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setAppSurface('staff')}
-                className="h-9 px-3 rounded-lg bg-[#14532D] text-white text-xs font-bold hover:bg-[#166534] cursor-pointer inline-flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0"
-              >
-                <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
-                <span>{lang === 'lo' ? 'ໜ້າຈັດການ' : 'Management'}</span>
-              </button>
+              {inDetachedWindow ? (
+                <button
+                  type="button"
+                  onClick={() => closeDetachedWindow(detachedKey)}
+                  className="h-9 px-3 rounded-lg bg-[#14532D] text-white text-xs font-bold hover:bg-[#166534] cursor-pointer inline-flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0"
+                >
+                  <X className="w-3.5 h-3.5 shrink-0" />
+                  <span>{lang === 'lo' ? 'ປິດໜ້າຈໍທົດລອງ' : 'Close Preview'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAppSurface('staff')}
+                  className="h-9 px-3 rounded-lg bg-[#14532D] text-white text-xs font-bold hover:bg-[#166534] cursor-pointer inline-flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0"
+                >
+                  <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
+                  <span>{lang === 'lo' ? 'ໜ້າຈັດການ' : 'Management'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1643,7 +1664,7 @@ export function PublicOrderingView() {
                     ? 'ລາຍການຈອງໂຕະລ່ວງໜ້າທີ່ບັນທຶກແລ້ວ'
                     : 'Your Advance Table Reservations'}
                 </h3>
-                <div className="grid grid-cols-3 gap-2 lg:gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 lg:gap-3 items-start">
                   {activeReservationsList.map((r) => (
                     <div
                       key={r.id}
@@ -1790,13 +1811,13 @@ export function PublicOrderingView() {
               ) : (
                 <>
                   {activeOnlineOrderBills.length > 0 && (
-                <div className="grid grid-cols-2 gap-3.5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
                   {activeOnlineOrderBills.map((ord) => {
                     const isDelivery = ord.orderType === 'delivery';
                     return (
                       <div
                         key={ord.id}
-                        className={`rounded-2xl p-4 space-y-3 ${
+                        className={`rounded-2xl p-3.5 space-y-2.5 ${
                           isDelivery ? 'surface-amber' : 'surface-sky'
                         }`}
                       >
@@ -1886,7 +1907,7 @@ export function PublicOrderingView() {
                       <div className="text-xs font-bold text-[#1A241E]">
                         {lang === 'lo' ? 'ລາຍການຈອງໂຕະອອນລາຍ' : 'Online Table Reservations'} ({activeReservationsList.length})
                       </div>
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
                         {activeReservationsList.map((r) => (
                           <div key={r.id} className="bg-[#FAF7F2] border border-[#E5DFD3] rounded-xl p-3 space-y-1.5 text-xs">
                             <div className="flex items-center justify-between gap-2">
@@ -1931,11 +1952,11 @@ export function PublicOrderingView() {
           <form
             onSubmit={handleCheckout}
             onClick={(e) => e.stopPropagation()}
-            className="bg-white border border-[#E5DFD3] rounded-2xl max-w-4xl w-full p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto shadow-xl"
+            className="bg-white border border-[#E5DFD3] rounded-2xl max-w-4xl w-full p-4 sm:p-5 space-y-3.5 max-h-[90vh] overflow-y-auto shadow-xl"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5DFD3] pb-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5DFD3] pb-3">
               <div>
-                <h2 className="text-lg font-bold text-[#1A241E] flex items-center gap-2">
+                <h2 className="text-base sm:text-lg font-bold text-[#1A241E] flex items-center gap-2">
                   <ShoppingBag className="w-5 h-5 text-[#14532D]" />
                   <span>{lang === 'lo' ? 'ບິນສັ່ງອາຫານອອນລາຍ' : 'Your Online Order Bill'}</span>
                 </h2>
@@ -1964,7 +1985,7 @@ export function PublicOrderingView() {
             </div>
 
             {cart.length === 0 ? (
-              <div className="text-center py-8 space-y-2">
+              <div className="text-center py-6 space-y-2">
                 <ShoppingBag className="w-9 h-9 text-[#526056]/40 mx-auto" />
                 <p className="text-xs text-[#526056]">
                   {lang === 'lo'
@@ -1973,16 +1994,16 @@ export function PublicOrderingView() {
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-12 gap-5">
-                <div className="col-span-6 space-y-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-5 items-start">
+                <div className="md:col-span-6 space-y-2">
                   <div className="text-xs font-bold text-[#1A241E]">
                     {lang === 'lo' ? 'ລາຍການອາຫານທີ່ເລືອກ' : 'Selected Items'}
                   </div>
-                  <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                  <div className="space-y-1.5 max-h-[42vh] md:max-h-[340px] overflow-y-auto pr-0.5">
                     {cart.map((item) => (
                       <div
                         key={item.lineId}
-                        className="bg-[#FAF7F2] border border-[#E5DFD3] rounded-xl p-3 flex items-center justify-between gap-2"
+                        className="bg-[#FAF7F2] border border-[#E5DFD3] rounded-xl p-2.5 flex items-center justify-between gap-2"
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-bold truncate">
@@ -2037,7 +2058,7 @@ export function PublicOrderingView() {
                   </div>
                 </div>
 
-                <div className="col-span-6 space-y-3.5">
+                <div className="md:col-span-6 space-y-3">
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"

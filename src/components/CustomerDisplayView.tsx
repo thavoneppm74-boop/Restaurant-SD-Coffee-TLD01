@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import {
   ArrowLeft,
@@ -25,9 +25,16 @@ import {
 import { db } from '../lib/firebase';
 import type { CurrencyCode, CustomerDisplayState } from '../types/cafe';
 import { convertCurrency, formatMoney } from '../utils/cafeMath';
+import type { ShareScreenKey } from '../utils/displayLinks';
 import { BrandLogo } from './BrandLogo';
 
-export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWindow?: boolean } = {}) {
+export function CustomerDisplayView({
+  inDetachedWindow = false,
+  detachedKey = 'cfd',
+}: {
+  inDetachedWindow?: boolean;
+  detachedKey?: ShareScreenKey;
+} = {}) {
   const {
     lang,
     setLang,
@@ -35,6 +42,7 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
     settings,
     displayBranchId,
     effectiveBranchId,
+    localCustomerDisplays,
     accessStatus,
     can,
     exitDisplayScreen,
@@ -60,6 +68,7 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
   });
   const [now, setNow] = useState(() => new Date());
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!manualBranchSelected && resolvedAutoBranch && branchId !== resolvedAutoBranch) {
@@ -73,10 +82,11 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
   }, []);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+    const targetDoc = containerRef.current?.ownerDocument || document;
+    const onFsChange = () => setIsFullscreen(Boolean(targetDoc.fullscreenElement));
+    targetDoc.addEventListener('fullscreenchange', onFsChange);
+    return () => targetDoc.removeEventListener('fullscreenchange', onFsChange);
+  }, [inDetachedWindow]);
 
   // Load initial snapshot from localStorage when switching branch
   useEffect(() => {
@@ -154,12 +164,23 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
     return () => unsub();
   }, [branchId]);
 
+  // 3) Local Shop Wi-Fi / USB Bridge Sync
+  useEffect(() => {
+    const bridged = localCustomerDisplays?.[branchId];
+    if (!bridged) return;
+    setLiveState((prev) => {
+      if (!prev) return bridged;
+      return (bridged.updatedAtMs || 0) >= (prev.updatedAtMs || 0) ? bridged : prev;
+    });
+  }, [branchId, localCustomerDisplays]);
+
   const toggleFullscreen = async () => {
     try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
+      const targetDoc = containerRef.current?.ownerDocument || document;
+      if (!targetDoc.fullscreenElement) {
+        await targetDoc.documentElement.requestFullscreen();
       } else {
-        await document.exitFullscreen();
+        await targetDoc.exitFullscreen();
       }
     } catch {
       // ignore fullscreen restrictions
@@ -189,7 +210,7 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
   const secondaryCurrencies = (['LAK', 'THB', 'USD'] as CurrencyCode[]).filter((c) => c !== currency);
 
   return (
-    <div className="min-h-screen bg-[#FAF7F2] text-[#1A241E] flex flex-col">
+    <div ref={containerRef} className="min-h-screen bg-[#FAF7F2] text-[#1A241E] flex flex-col">
       {/* Top Display Header */}
       <header className="px-4 sm:px-6 py-3 bg-gradient-to-r from-[#14532D] to-[#1D6A3B] text-white flex flex-wrap items-center justify-between gap-3 shadow-md">
         <div className="flex items-center gap-3 min-w-0">
@@ -256,35 +277,35 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
             <span>{lang === 'lo' ? 'EN' : 'ລາວ'}</span>
           </button>
 
-          {inDetachedWindow ? (
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            className="h-9 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            title={lang === 'lo' ? 'ຂະຫຍາຍເຕັມຈໍ' : 'Toggle Fullscreen'}
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ') : isFullscreen ? 'Exit' : 'Fullscreen'}</span>
+          </button>
+
+          {inDetachedWindow && (
             <button
               type="button"
-              onClick={closeDetachedWindow}
+              onClick={() => closeDetachedWindow(detachedKey)}
               className="h-9 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
               <span>{lang === 'lo' ? 'ປິດຈໍທີ 2' : 'Close'}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void toggleFullscreen()}
-              className="h-9 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              title={lang === 'lo' ? 'ຂະຫຍາຍເຕັມຈໍ' : 'Toggle Fullscreen'}
-            >
-              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ') : isFullscreen ? 'Exit' : 'Fullscreen'}</span>
             </button>
           )}
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto flex flex-col">
+      <main className="p-3 sm:p-5 max-w-7xl w-full mx-auto">
         {isIdle ? (
-          <div className="flex-1 bg-white border border-[#E5DFD3] rounded-3xl shadow-sm p-8 sm:p-12 flex flex-col items-center justify-center text-center space-y-6">
-            <div className="w-24 h-24 rounded-3xl bg-gradient-to-br from-[#F2FBF5] to-[#DCEFE3] border border-[#AED8BC] flex items-center justify-center shadow-inner">
-              <BrandLogo className="w-16 h-16" />
+          <div className="bg-white border border-[#E5DFD3] rounded-3xl shadow-sm p-6 sm:p-10 flex flex-col items-center justify-center text-center space-y-5 my-2 sm:my-6">
+            <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-[#F2FBF5] to-[#DCEFE3] border border-[#AED8BC] flex items-center justify-center shadow-inner">
+              <BrandLogo className="w-14 h-14" />
             </div>
             <div className="space-y-2 max-w-xl">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-bold text-[#14532D]">
@@ -305,20 +326,20 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
             )}
           </div>
         ) : (
-          <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-            {/* Left 7 Cols: Live Itemized Bill */}
-            <section className="lg:col-span-7 bg-white border border-[#E5DFD3] rounded-3xl shadow-sm flex flex-col overflow-hidden">
-              <div className="px-5 py-4 bg-[#FAF7F2] border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-3">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
+            {/* Left 7 Cols: Live Itemized Bill (hugs actual item count and expands cleanly as items increase) */}
+            <section className="lg:col-span-7 bg-white border border-[#E5DFD3] rounded-2xl sm:rounded-3xl shadow-sm overflow-hidden">
+              <div className="px-4 sm:px-5 py-3 sm:py-3.5 bg-[#FAF7F2] border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-[#14532D] text-white flex items-center justify-center shrink-0">
+                  <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#14532D] text-white flex items-center justify-center shrink-0">
                     {liveState.orderType === 'dine_in' ? (
-                      <Utensils className="w-5 h-5" />
+                      <Utensils className="w-4 h-4 sm:w-5 sm:h-5" />
                     ) : (
-                      <ShoppingBag className="w-5 h-5" />
+                      <ShoppingBag className="w-4 h-4 sm:w-5 sm:h-5" />
                     )}
                   </div>
                   <div className="min-w-0">
-                    <div className="text-base sm:text-lg font-bold text-[#1A241E] truncate">
+                    <div className="text-sm sm:text-lg font-bold text-[#1A241E] truncate">
                       {liveState.tableName
                         ? labelTableName(lang, liveState.tableName)
                         : labelOrderType(lang, liveState.orderType)}
@@ -332,7 +353,7 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
                 </div>
 
                 <span
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
+                  className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
                     liveState.status === 'paid'
                       ? 'bg-emerald-600 text-white'
                       : liveState.status === 'paying'
@@ -356,9 +377,9 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
                 </span>
               </div>
 
-              <div className="flex-1 p-4 sm:p-5 overflow-y-auto divide-y divide-[#EFECE4]">
+              <div className="p-3 sm:p-4 max-h-[64vh] overflow-y-auto divide-y divide-[#EFECE4]">
                 {visibleItems.length === 0 ? (
-                  <div className="py-16 text-center text-sm text-[#526056]">
+                  <div className="py-6 text-center text-sm text-[#526056]">
                     {liveState.status === 'paid'
                       ? lang === 'lo'
                         ? 'ຊຳລະເງິນສຳເລັດແລ້ວ · ຂໍຂອບໃຈທີ່ໃຊ້ບໍລິການ!'
@@ -371,9 +392,9 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
                   visibleItems.map((item, idx) => {
                     const lineTotal = (item.unitPrice + item.modifierDelta) * item.qty;
                     return (
-                      <div key={`${item.name}-${idx}`} className="py-3.5 first:pt-1 last:pb-1 flex items-start justify-between gap-4">
-                        <div className="flex items-start gap-3 min-w-0">
-                          <span className="min-w-[36px] h-9 px-2 rounded-xl bg-[#F2FBF5] border border-[#C7DFCE] text-[#14532D] font-mono-num text-sm sm:text-base font-bold inline-flex items-center justify-center shrink-0">
+                      <div key={`${item.name}-${idx}`} className="py-2.5 first:pt-0.5 last:pb-0.5 flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <span className="min-w-[32px] h-8 px-2 rounded-lg bg-[#F2FBF5] border border-[#C7DFCE] text-[#14532D] font-mono-num text-xs sm:text-sm font-bold inline-flex items-center justify-center shrink-0">
                             {item.qty}x
                           </span>
                           <div className="min-w-0">
@@ -400,13 +421,13 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
             </section>
 
             {/* Right 5 Cols: Totals & Payment Prompt */}
-            <aside className="lg:col-span-5 flex flex-col gap-4">
-              <div className="bg-white border border-[#E5DFD3] rounded-3xl shadow-sm p-5 sm:p-6 space-y-3.5">
+            <aside className="lg:col-span-5 flex flex-col gap-3 sm:gap-4">
+              <div className="bg-white border border-[#E5DFD3] rounded-2xl sm:rounded-3xl shadow-sm p-4 sm:p-5 space-y-2.5">
                 <div className="text-xs font-bold uppercase tracking-wider text-[#526056]">
                   {lang === 'lo' ? 'ສະຫຼຸບຍອດຊຳລະ' : 'Bill Summary'}
                 </div>
 
-                <div className="space-y-2.5 text-sm">
+                <div className="space-y-2 text-sm">
                   <div className="flex items-center justify-between">
                     <span className="text-[#526056]">{lang === 'lo' ? 'ລວມກ່ອນຫຼຸດ' : 'Subtotal'}</span>
                     <span className="font-mono-num font-semibold">{formatMoney(liveState.subtotal, currency)}</span>
@@ -436,7 +457,7 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
                   )}
                 </div>
 
-                <div className="pt-4 border-t border-[#E5DFD3]">
+                <div className="pt-3 border-t border-[#E5DFD3]">
                   <div className="text-xs font-semibold text-[#526056] mb-1">
                     {liveState.paidAmount > 0 && liveState.status !== 'paid'
                       ? lang === 'lo'
@@ -446,7 +467,7 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
                         ? 'ຍອດສຸດທິທີ່ຕ້ອງຊຳລະ'
                         : 'Total Amount'}
                   </div>
-                  <div className="text-3xl sm:text-4xl font-extrabold font-mono-num text-[#14532D] tracking-tight">
+                  <div className="text-2xl sm:text-4xl font-extrabold font-mono-num text-[#14532D] tracking-tight">
                     {formatMoney(
                       liveState.paidAmount > 0 && liveState.status !== 'paid'
                         ? liveState.dueAmount
@@ -456,7 +477,7 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
                   </div>
 
                   {/* Multi-currency conversion preview */}
-                  <div className="mt-2.5 flex flex-wrap gap-2">
+                  <div className="mt-2 flex flex-wrap gap-1.5">
                     {secondaryCurrencies.map((c) => {
                       const baseTarget =
                         liveState.paidAmount > 0 && liveState.status !== 'paid'
@@ -478,14 +499,14 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
 
               {/* Payment Status Box */}
               {liveState.status === 'paid' ? (
-                <div className="flex-1 rounded-3xl bg-gradient-to-br from-[#14532D] to-[#15803D] text-white p-6 flex flex-col justify-center items-center text-center space-y-3 shadow-md">
-                  <div className="w-14 h-14 rounded-2xl bg-white/15 flex items-center justify-center">
-                    <CheckCircle2 className="w-9 h-9 text-emerald-200" />
+                <div className="rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#14532D] to-[#15803D] text-white p-4 sm:p-5 flex flex-col justify-center items-center text-center space-y-2.5 shadow-md">
+                  <div className="w-12 h-12 rounded-2xl bg-white/15 flex items-center justify-center">
+                    <CheckCircle2 className="w-7 h-7 text-emerald-200" />
                   </div>
-                  <div className="text-xl sm:text-2xl font-bold">
+                  <div className="text-lg sm:text-xl font-bold">
                     {lang === 'lo' ? 'ຊຳລະເງິນສຳເລັດແລ້ວ!' : 'Payment Completed!'}
                   </div>
-                  <div className="w-full max-w-xs space-y-1.5 text-sm bg-white/10 rounded-2xl p-4 font-mono-num">
+                  <div className="w-full max-w-xs space-y-1.5 text-sm bg-white/10 rounded-2xl p-3 font-mono-num">
                     <div className="flex justify-between">
                       <span className="text-emerald-100">{lang === 'lo' ? 'ຮັບຊຳລະ:' : 'Paid:'}</span>
                       <span className="font-bold">{formatMoney(liveState.paidAmount || liveState.netTotal, currency)}</span>
@@ -504,17 +525,17 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
                   </p>
                 </div>
               ) : liveState.status === 'paying' ? (
-                <div className="flex-1 rounded-3xl bg-amber-50 border-2 border-amber-300 p-6 flex flex-col justify-center items-center text-center space-y-3">
-                  <div className="w-12 h-12 rounded-2xl bg-amber-500 text-white flex items-center justify-center">
+                <div className="rounded-2xl sm:rounded-3xl bg-amber-50 border-2 border-amber-300 p-4 sm:p-5 flex flex-col justify-center items-center text-center space-y-2.5">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-500 text-white flex items-center justify-center">
                     {liveState.paymentMethod === 'qr' ? (
-                      <QrCode className="w-6 h-6" />
+                      <QrCode className="w-5 h-5" />
                     ) : liveState.paymentMethod === 'bank_transfer' ? (
-                      <CreditCard className="w-6 h-6" />
+                      <CreditCard className="w-5 h-5" />
                     ) : (
-                      <Wallet className="w-6 h-6" />
+                      <Wallet className="w-5 h-5" />
                     )}
                   </div>
-                  <div className="text-lg font-bold text-amber-950">
+                  <div className="text-base sm:text-lg font-bold text-amber-950">
                     {lang === 'lo' ? 'ກຳລັງດຳເນີນການຊຳລະເງິນ' : 'Checkout in Progress'}
                   </div>
                   {liveState.paymentMethod && (
@@ -524,12 +545,12 @@ export function CustomerDisplayView({ inDetachedWindow = false }: { inDetachedWi
                   )}
                   <p className="text-xs text-amber-900/80 max-w-xs">
                     {lang === 'lo'
-                      ? 'ກະລຸນາກວດສອບລາຍການ ແລະ ຍອດເງິນທາງຊ້າຍມືໃຫ້ຖືກຕ້ອງ.'
+                      ? 'ກະລຸນາກວດສອບລາຍການ ແລະ ຍອດເງິນໃຫ້ຖືກຕ້ອງ.'
                       : 'Please verify your order items and total amount shown on screen.'}
                   </p>
                 </div>
               ) : (
-                <div className="flex-1 rounded-3xl bg-white border border-[#E5DFD3] p-6 flex flex-col justify-center items-center text-center space-y-2">
+                <div className="rounded-2xl sm:rounded-3xl bg-white border border-[#E5DFD3] p-4 sm:p-5 flex flex-col justify-center items-center text-center space-y-1.5">
                   <div className="text-sm font-bold text-[#14532D]">
                     {lang === 'lo' ? 'ກຳລັງຮັບອໍເດີ...' : 'Building Your Order...'}
                   </div>

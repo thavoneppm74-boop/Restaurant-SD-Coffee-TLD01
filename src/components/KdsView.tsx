@@ -26,6 +26,7 @@ import {
 import { labelStation, labelTableName } from '../constants/i18n';
 import { useCafe } from '../context/CafeContext';
 import type { DisplayStationParam, KitchenStation } from '../types/cafe';
+import type { ShareScreenKey } from '../utils/displayLinks';
 import { playOrderReadySound } from '../utils/soundAlerts';
 import {
   formatDateDMY,
@@ -39,10 +40,14 @@ export function KdsView({
   initialStation = 'all',
   standalone = false,
   inDetachedWindow = false,
+  detachedKey,
+  isLocalBridgeMode = false,
 }: {
   initialStation?: DisplayStationParam;
   standalone?: boolean;
   inDetachedWindow?: boolean;
+  detachedKey?: ShareScreenKey;
+  isLocalBridgeMode?: boolean;
 } = {}) {
   const {
     lang,
@@ -73,6 +78,7 @@ export function KdsView({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const autoFiredResIdsRef = useRef<Set<string>>(new Set());
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setStationFilter(initialStation);
@@ -84,17 +90,19 @@ export function KdsView({
   }, []);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+    const targetDoc = containerRef.current?.ownerDocument || document;
+    const onFsChange = () => setIsFullscreen(Boolean(targetDoc.fullscreenElement));
+    targetDoc.addEventListener('fullscreenchange', onFsChange);
+    return () => targetDoc.removeEventListener('fullscreenchange', onFsChange);
+  }, [inDetachedWindow]);
 
   const toggleFullscreen = async () => {
     try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
+      const targetDoc = containerRef.current?.ownerDocument || document;
+      if (!targetDoc.fullscreenElement) {
+        await targetDoc.documentElement.requestFullscreen();
       } else {
-        await document.exitFullscreen();
+        await targetDoc.exitFullscreen();
       }
     } catch {
       // ignore fullscreen restriction
@@ -257,7 +265,7 @@ export function KdsView({
   const storeName = (lang === 'lo' ? settings.businessNameLo || settings.businessName : settings.businessName) || 'Restaurant and SD Coffee TLD';
 
   return (
-    <div className={standalone ? 'min-h-screen bg-[#FAF7F2] p-4 sm:p-5 space-y-4' : 'space-y-5'}>
+    <div ref={containerRef} className={standalone ? 'min-h-screen bg-[#FAF7F2] p-4 sm:p-5 space-y-4' : 'space-y-5'}>
       {standalone && (
         <header className="px-4 py-3 rounded-2xl bg-gradient-to-r from-[#14532D] to-[#1D6A3B] text-white flex flex-wrap items-center justify-between gap-3 shadow-md">
           <div className="flex items-center gap-3 min-w-0">
@@ -276,7 +284,14 @@ export function KdsView({
               <BrandLogo className="w-6 h-6" />
             </div>
             <div className="min-w-0">
-              <div className="text-sm sm:text-base font-bold truncate">{storeName}</div>
+              <div className="text-sm sm:text-base font-bold truncate flex items-center gap-2">
+                <span className="truncate">{storeName}</span>
+                {isLocalBridgeMode && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 border border-emerald-200/40 text-[10px] font-bold text-emerald-50 shrink-0">
+                    Wi-Fi / USB LAN
+                  </span>
+                )}
+              </div>
               <div className="text-[11px] text-emerald-100 truncate">
                 {lang === 'lo' ? `ໜ້າຈໍສະຖານີ: ${stationLabel(stationFilter)}` : `Station Monitor: ${stationLabel(stationFilter)}`}
               </div>
@@ -306,23 +321,22 @@ export function KdsView({
               <Globe className="w-3.5 h-3.5" />
               <span>{lang === 'lo' ? 'EN' : 'ລາວ'}</span>
             </button>
-            {inDetachedWindow ? (
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span>{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ') : isFullscreen ? 'Exit' : 'Fullscreen'}</span>
+            </button>
+            {inDetachedWindow && (
               <button
                 type="button"
-                onClick={closeDetachedWindow}
+                onClick={() => closeDetachedWindow(detachedKey)}
                 className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
                 <span>{lang === 'lo' ? 'ປິດໜ້າຈໍແຍກ' : 'Close'}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void toggleFullscreen()}
-                className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-              >
-                {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                <span>{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ') : isFullscreen ? 'Exit' : 'Fullscreen'}</span>
               </button>
             )}
           </div>
@@ -534,7 +548,7 @@ export function KdsView({
           const StIcon = st === 'kitchen' ? Utensils : st === 'bar' ? Coffee : Sparkles;
           return (
             <div key={st} className="surface-card rounded-2xl min-w-0 overflow-hidden">
-              <div className="px-3 xl:px-4 py-2 xl:py-2.5 bg-gradient-to-r from-[#F4EFE6] to-[#FAF7F2] border-b border-[#E5DFD3] flex items-center justify-between gap-2 min-w-0">
+              <div className="px-3 py-1.5 bg-gradient-to-r from-[#F4EFE6] to-[#FAF7F2] border-b border-[#E5DFD3] flex items-center justify-between gap-2 min-w-0">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-[#1A241E] min-w-0">
                   <StIcon className="w-3.5 h-3.5 text-[#14532D] shrink-0" />
                   <span className="truncate">{stationLabel(st)}</span>
@@ -542,21 +556,21 @@ export function KdsView({
                     ({sum.ticketCount})
                   </span>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-[#14532D] text-white font-mono-num text-[10px] xl:text-[11px] font-bold shrink-0 whitespace-nowrap">
+                <span className="px-2 py-0.5 rounded-full bg-[#14532D] text-white font-mono-num text-[10px] font-bold shrink-0 whitespace-nowrap">
                   {lang === 'lo' ? `ລວມ ${sum.totalQty}` : `Total ${sum.totalQty}`}
                 </span>
               </div>
-              <div className="p-2.5 xl:p-3">
+              <div className="p-2">
                 {sum.byItem.length === 0 ? (
-                  <div className="text-xs text-[#526056] text-center py-1">
+                  <div className="text-[11px] text-[#526056] text-center py-0.5">
                     {lang === 'lo' ? 'ບໍ່ມີລາຍການ' : 'No items'}
                   </div>
                 ) : (
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-1">
                     {sum.byItem.map((entry) => (
                       <div
                         key={entry.label}
-                        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg surface-soft text-[11px] xl:text-xs"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md surface-soft text-[11px]"
                       >
                         <span className="font-mono-num font-bold text-[#14532D]">{entry.qty}x</span>
                         <span className="font-medium text-[#1A241E]">{entry.label}</span>
@@ -576,7 +590,7 @@ export function KdsView({
           <button
             type="button"
             onClick={() => setShowFutureHolds((v) => !v)}
-            className="w-full px-4 py-2.5 bg-[#FAF7F2] flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[#F3EDE2]"
+            className="w-full px-3.5 py-2 bg-[#FAF7F2] flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[#F3EDE2]"
           >
             <span className="text-xs font-bold text-[#1A241E] inline-flex items-center gap-2">
               <Calendar className="w-4 h-4 text-[#14532D]" />
@@ -594,30 +608,33 @@ export function KdsView({
           </button>
 
           {showFutureHolds && (
-            <div className="p-3 xl:p-4 grid grid-cols-3 gap-2.5 xl:gap-3 border-t border-[#E5DFD3]">
+            <div className="p-2.5 flex flex-wrap items-start gap-2.5 border-t border-[#E5DFD3]">
               {futureReservationHolds.map(({ res: r, minsUntil, leadMinutes }) => {
                 const filteredItems = (r.preOrderItems || []).filter((it) =>
                   matchesStationFilter(it.station, stationFilter),
                 );
                 const preOrderQty = filteredItems.reduce((s, it) => s + (it.qty || 0), 0);
                 return (
-                  <div key={r.id} className="bg-[#FAF7F2] border border-[#E5DFD3] rounded-xl p-3 xl:p-3.5 space-y-2 min-w-0 overflow-hidden">
-                    <div className="flex items-start justify-between gap-2 min-w-0">
+                  <div
+                    key={r.id}
+                    className="w-full sm:w-[265px] xl:w-[275px] max-w-full bg-[#FAF7F2] border border-[#E5DFD3] rounded-xl p-2 space-y-1.5 min-w-0 overflow-hidden"
+                  >
+                    <div className="flex items-center justify-between gap-2 min-w-0">
                       <div className="min-w-0 flex-1">
-                        <div className="text-[11px] xl:text-xs font-mono-num font-bold text-[#14532D] truncate">
+                        <div className="text-[11px] font-mono-num font-bold text-[#14532D] truncate">
                           {r.reservationNumber} · {labelTableName(lang, r.tableName)}
                         </div>
-                        <div className="text-[11px] xl:text-xs font-bold text-[#1A241E] truncate">
+                        <div className="text-[11px] font-bold text-[#1A241E] truncate">
                           👤 {r.guestName} · 👥 {r.guests} {lang === 'lo' ? 'ຄົນ' : 'pax'}
                         </div>
                       </div>
-                      <div className="flex flex-col items-end gap-1 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
                         {preOrderQty > 0 && (
-                          <span className="px-2 py-0.5 rounded-full bg-[#14532D] text-white font-mono-num text-[10px] font-bold whitespace-nowrap">
-                            {lang === 'lo' ? `ລວມ ${preOrderQty}` : `${preOrderQty} items`}
+                          <span className="px-1.5 py-0.5 rounded-full bg-[#14532D] text-white font-mono-num text-[10px] font-bold whitespace-nowrap">
+                            {lang === 'lo' ? `ລວມ ${preOrderQty}` : `${preOrderQty}`}
                           </span>
                         )}
-                        <span className="px-2 py-0.5 rounded bg-white border border-[#E5DFD3] text-[#526056] text-[10px] font-bold whitespace-nowrap">
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-[#E5DFD3] text-[#526056] text-[10px] font-bold whitespace-nowrap">
                           {r.status === 'confirmed'
                             ? lang === 'lo'
                               ? 'ຢືນຢັນແລ້ວ'
@@ -629,37 +646,33 @@ export function KdsView({
                       </div>
                     </div>
 
-                    <div className="text-[11px] font-mono-num text-[#526056] space-y-0.5">
-                      <div>🕒 {lang === 'lo' ? 'ສັ່ງຈອງ:' : 'Booked:'} {formatDateTime(r.createdAtMs, lang)}</div>
-                      <div className="text-[#1A241E] font-bold">
-                        📅 {lang === 'lo' ? 'ເຂົ້າກິນ:' : 'Dining:'} {formatDateDMY(r.date)} · {r.time}
-                      </div>
+                    <div className="text-[10.5px] font-mono-num text-[#526056] flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-[#1A241E] font-bold">
+                        📅 {formatDateDMY(r.date)} · {r.time}
+                      </span>
+                      <span>
+                        ⏳ {leadMinutes}m{minsUntil && minsUntil > 0 ? ` (${minsUntil}m)` : ''}
+                      </span>
                     </div>
 
-                    <div className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-white border border-[#E5DFD3] text-[#526056]">
-                      {lang === 'lo'
-                        ? `⏳ ຈະແຈ້ງຄົວກ່ອນ ${leadMinutes} ນທ${minsUntil && minsUntil > 0 ? ` (ອີກ ${minsUntil} ນທ)` : ''}`
-                        : `⏳ Alerts ${leadMinutes}m prior${minsUntil && minsUntil > 0 ? ` (in ${minsUntil}m)` : ''}`}
-                    </div>
-
-                    <div className="border-t border-[#E5DFD3] pt-2 space-y-1">
+                    <div className="border-t border-[#E5DFD3] pt-1 space-y-0.5">
                       {filteredItems.map((it) => (
-                        <div key={it.lineId} className="text-xs flex items-center justify-between">
-                          <span>
+                        <div key={it.lineId} className="text-[11px] flex items-center justify-between gap-1">
+                          <span className="truncate">
                             <strong className="font-mono-num text-[#14532D]">{it.qty}x</strong>{' '}
                             {lang === 'lo' ? it.nameLo : it.name}
                           </span>
-                          <span className="text-[10px] text-[#526056] uppercase">{labelStation(lang, it.station)}</span>
+                          <span className="text-[9.5px] text-[#526056] uppercase shrink-0">{labelStation(lang, it.station)}</span>
                         </div>
                       ))}
                     </div>
 
                     {(can('kds', 'edit') || can('tables', 'edit')) && (
-                      <div className="pt-1 flex justify-end">
+                      <div className="pt-0.5 flex justify-end">
                         <button
                           type="button"
                           onClick={() => void fireReservationPreOrderToKitchen(r)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#14532D] bg-white text-[#14532D] text-[11px] font-bold hover:bg-emerald-50 cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#14532D] bg-white text-[#14532D] text-[10.5px] font-bold hover:bg-emerald-50 cursor-pointer"
                         >
                           <Send className="w-3 h-3" />
                           <span>{lang === 'lo' ? 'ສົ່ງເຂົ້າຄົວກ່ອນເວລາ' : 'Send to KDS Early'}</span>
@@ -675,18 +688,18 @@ export function KdsView({
       )}
 
       {tickets.length === 0 ? (
-        <div className="surface-card rounded-2xl p-12 text-center text-sm text-[#526056]">
+        <div className="surface-card rounded-2xl p-8 text-center text-sm text-[#526056]">
           {lang === 'lo' ? 'ບໍ່ມີອໍເດີຄ້າງໃນສະຖານີນີ້' : 'No tickets in this station queue.'}
         </div>
       ) : (
-        <div className="grid grid-cols-3 gap-3 xl:gap-4">
+        <div className="flex flex-wrap items-start gap-2.5">
           {tickets.map((t) => {
             const timing = getTicketTimingInfo(t, products, nowMs);
             const totalTicketQty = t.items.reduce((s, it) => s + (it.qty || 0), 0);
             return (
               <div
                 key={t.id}
-                className={`surface-card rounded-2xl overflow-hidden flex flex-col min-w-0 ${
+                className={`w-full sm:w-[265px] xl:w-[275px] max-w-full surface-card rounded-2xl overflow-hidden flex flex-col min-w-0 ${
                   timing.isOverdue
                     ? 'border-red-400 ring-1 ring-red-200'
                     : timing.isWithinOneHourAlert
@@ -695,7 +708,7 @@ export function KdsView({
                 }`}
               >
                 <div
-                  className={`px-3 xl:px-4 py-2.5 xl:py-3 border-b flex items-center justify-between gap-2 min-w-0 ${
+                  className={`px-2.5 py-1.5 border-b flex items-center justify-between gap-1.5 min-w-0 ${
                     timing.isOverdue
                       ? 'bg-red-50 border-red-200'
                       : timing.isWithinOneHourAlert
@@ -704,27 +717,26 @@ export function KdsView({
                   }`}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="text-[11px] xl:text-xs font-mono-num font-bold text-[#14532D] flex items-center gap-1.5 flex-wrap">
-                      <span className="truncate">
-                        {t.ticketNumber} · {t.orderNumber}
+                    <div className="flex items-center gap-1 min-w-0">
+                      <span className="text-xs font-bold text-[#1A241E] truncate">
+                        {labelTableName(lang, t.tableName)}
+                      </span>
+                      <span className="px-1 py-0.5 rounded bg-white border border-[#E5DFD3] text-[9px] font-bold uppercase text-[#526056] shrink-0">
+                        {labelStation(lang, t.station)}
                       </span>
                       {t.items.some((it) => it.isAddOn) && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold whitespace-nowrap">
-                          {lang === 'lo' ? 'ສັ່ງເພີ່ມ' : 'Add-on'}
+                        <span className="px-1 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold whitespace-nowrap shrink-0">
+                          {lang === 'lo' ? 'ເພີ່ມ' : 'Add'}
                         </span>
                       )}
                     </div>
-                    <div className="text-xs xl:text-sm font-bold text-[#1A241E] truncate">{labelTableName(lang, t.tableName)}</div>
-                  </div>
-                  <div className="text-right shrink-0 flex flex-col items-end gap-0.5">
-                    <span className="px-2 py-0.5 rounded-full bg-[#14532D] text-white text-[10px] font-bold font-mono-num whitespace-nowrap">
-                      {lang === 'lo' ? `ລວມ ${totalTicketQty}` : `${totalTicketQty} items`}
-                    </span>
-                    <div className="text-[10px] xl:text-xs font-semibold uppercase text-[#526056]">
-                      {labelStation(lang, t.station)}
+                    <div className="text-[10px] font-mono-num font-semibold text-[#14532D] truncate">
+                      {t.ticketNumber} · {t.orderNumber}
                     </div>
+                  </div>
+                  <div className="shrink-0 flex items-center gap-1">
                     <div
-                      className={`text-[11px] xl:text-xs font-mono-num font-bold flex items-center justify-end gap-1 ${
+                      className={`text-[10px] font-mono-num font-bold flex items-center gap-0.5 whitespace-nowrap ${
                         timing.isOverdue
                           ? 'text-red-700'
                           : timing.isWaitingFutureWindow
@@ -735,80 +747,82 @@ export function KdsView({
                       <Clock className="w-3 h-3 shrink-0" />
                       {timing.isScheduled && timing.isWaitingFutureWindow
                         ? lang === 'lo'
-                          ? `ລ່ວງໜ້າ (${timing.minsUntilArrival} ນ.)`
-                          : `Sched (${timing.minsUntilArrival}m)`
+                          ? `${timing.minsUntilArrival}ນ.`
+                          : `${timing.minsUntilArrival}m`
                         : lang === 'lo'
-                          ? `${timing.minsAgo}/${timing.expectedMins} ນາທີ`
+                          ? `${timing.minsAgo}/${timing.expectedMins}ນ.`
                           : `${timing.minsAgo}/${timing.expectedMins}m`}
                     </div>
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#14532D] text-white text-[9.5px] font-bold font-mono-num whitespace-nowrap">
+                      {lang === 'lo' ? `${totalTicketQty}` : `${totalTicketQty}`}
+                    </span>
                   </div>
                 </div>
 
                 {timing.isScheduled && (
-                  <div className="px-4 py-2 bg-indigo-50 border-b border-indigo-200 text-[11px] space-y-0.5 font-mono-num">
-                    <div className="text-[#526056]">
-                      🕒 {lang === 'lo' ? 'ວັນທີຈອງ:' : 'Booked:'}{' '}
-                      {formatDateTime(t.bookedAtMs || t.createdAtMs, lang)}
-                    </div>
-                    <div className="text-indigo-950 font-bold">
-                      📅 {lang === 'lo' ? 'ເຂົ້າມາກິນ:' : 'Dining:'}{' '}
-                      {t.reservationDate ? formatDateDMY(t.reservationDate) : ''}{' '}
-                      {t.reservationTime || ''}
+                  <div className="px-2.5 py-1 bg-indigo-50 border-b border-indigo-200 text-[10px] flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5 font-mono-num">
+                    <span className="text-indigo-950 font-bold">
+                      📅 {t.reservationDate ? formatDateDMY(t.reservationDate) : ''} {t.reservationTime || ''}
                       {t.guestCount ? ` · 👥 ${t.guestCount}` : ''}
-                    </div>
+                    </span>
+                    <span className="text-[#526056]">
+                      🕒 {formatDateTime(t.bookedAtMs || t.createdAtMs, lang)}
+                    </span>
                   </div>
                 )}
 
                 {timing.isWithinOneHourAlert && (
-                  <div className="px-4 py-1.5 bg-amber-500 text-white text-[11px] font-bold flex items-center gap-1.5">
-                    <Bell className="w-3.5 h-3.5 shrink-0" />
-                    <span>
+                  <div className="px-2.5 py-1 bg-amber-500 text-white text-[10px] font-bold flex items-center gap-1">
+                    <Bell className="w-3 h-3 shrink-0" />
+                    <span className="truncate">
                       {lang === 'lo'
-                        ? `🔔 ໃກ້ຮອດເວລາຈອງ (${timing.minsUntilArrival > 0 ? `ອີກ ${timing.minsUntilArrival} ນາທີ` : 'ຮອດເວລາແລ້ວ'} · ກ່ອນ ${timing.leadMinutes} ນທ) — ຄວນເລີ່ມປຸງແຕ່ງ!`
-                        : `🔔 Reservation ${timing.leadMinutes}m alert — Start Preparing!`}
+                        ? `🔔 ໃກ້ເວລາ (${timing.minsUntilArrival > 0 ? `${timing.minsUntilArrival}ນທ` : 'ຮອດແລ້ວ'})`
+                        : `🔔 Alert (${timing.leadMinutes}m)`}
                     </span>
                   </div>
                 )}
 
                 {timing.isWaitingFutureWindow && (
-                  <div className="px-4 py-1.5 bg-indigo-100 text-indigo-950 text-[11px] font-semibold">
+                  <div className="px-2.5 py-1 bg-indigo-100 text-indigo-950 text-[10px] font-semibold">
                     {lang === 'lo'
-                      ? `⏳ ບັນທຶກໄວ້ລ່ວງໜ້າ — ຈະແຈ້ງເຕືອນເລີ່ມປຸງແຕ່ງກ່ອນ ${timing.leadMinutes} ນາທີ`
-                      : `⏳ Held until ${timing.leadMinutes} minutes before reservation time`}
+                      ? `⏳ ແຈ້ງເຕືອນກ່ອນ ${timing.leadMinutes} ນທ`
+                      : `⏳ Held until ${timing.leadMinutes}m before`}
                   </div>
                 )}
 
                 {timing.isOverdue && (
-                  <div className="px-4 py-1.5 bg-red-600 text-white text-[11px] font-bold flex items-center justify-between">
-                    <span>
+                  <div className="px-2.5 py-1 bg-red-600 text-white text-[10px] font-bold flex items-center justify-between">
+                    <span className="truncate">
                       {lang === 'lo'
-                        ? `⏰ ກາຍເວລາຄາດໝາຍ (+${timing.minsAgo - timing.expectedMins} ນາທີ) — ຢ່າລືມກົດສົ່ງອອກ!`
-                        : `⏰ Overdue (+${timing.minsAgo - timing.expectedMins}m) — Remember to mark Ready!`}
+                        ? `⏰ ກາຍເວລາ (+${timing.minsAgo - timing.expectedMins}ນທ)`
+                        : `⏰ Overdue (+${timing.minsAgo - timing.expectedMins}m)`}
                     </span>
                   </div>
                 )}
 
-                <div className="p-4 flex-1 space-y-2.5">
+                <div className="px-2.5 py-1.5 space-y-1">
                   {t.items.map((it, idx) => (
-                    <div key={idx} className="border-b border-[#E5DFD3]/60 pb-2 last:border-0 last:pb-0">
-                      <div className="text-sm font-bold text-[#1A241E] flex items-center gap-1.5 flex-wrap">
-                        <span>
-                          <span className="font-mono-num text-[#14532D] mr-1.5">{it.qty}x</span>
-                          {lang === 'lo' ? it.nameLo : it.name}
+                    <div key={idx} className="border-b border-[#E5DFD3]/50 pb-1 last:border-0 last:pb-0">
+                      <div className="text-xs font-bold text-[#1A241E] leading-snug flex items-baseline justify-between gap-1">
+                        <span className="min-w-0">
+                          <span className="font-mono-num text-[#14532D] mr-1">{it.qty}x</span>
+                          <span>{lang === 'lo' ? it.nameLo : it.name}</span>
+                          {it.modifiersText && (
+                            <span className="font-normal text-[10.5px] text-[#526056] ml-1">({it.modifiersText})</span>
+                          )}
                         </span>
                         {it.isAddOn && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
-                            {lang === 'lo' ? 'ສັ່ງເພີ່ມ' : 'Add-on'}
+                          <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-bold shrink-0">
+                            {lang === 'lo' ? 'ເພີ່ມ' : 'Add'}
                           </span>
                         )}
                       </div>
-                      {it.modifiersText && <div className="text-xs text-[#526056] pl-5">+ {it.modifiersText}</div>}
-                      {it.note && <div className="text-xs text-amber-700 font-semibold pl-5">* {it.note}</div>}
+                      {it.note && <div className="text-[10.5px] text-amber-700 font-semibold leading-tight pl-3.5">* {it.note}</div>}
                     </div>
                   ))}
                 </div>
 
-                <div className="px-4 py-3 border-t border-[#E5DFD3] flex items-center justify-between gap-2">
+                <div className="px-2.5 py-1.5 border-t border-[#E5DFD3] bg-[#FAF7F2]/60 flex items-center justify-between gap-1">
                   <button
                     type="button"
                     onClick={async () => {
@@ -819,10 +833,10 @@ export function KdsView({
                         ticket: t,
                       });
                     }}
-                    className="px-3 py-2 rounded-lg border border-[#E5DFD3] text-xs font-semibold text-[#1A241E] hover:bg-[#FAF7F2] inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-2 py-1 rounded-lg border border-[#E5DFD3] bg-white text-[10.5px] font-semibold text-[#1A241E] hover:bg-[#FAF7F2] inline-flex items-center gap-1 cursor-pointer shrink-0"
                   >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>{t.printed ? (lang === 'lo' ? 'ພິມແລ້ວ' : 'Reprinted') : lang === 'lo' ? 'ພິມໃບອໍເດີ' : 'Print Ticket'}</span>
+                    <Printer className="w-3 h-3" />
+                    <span>{t.printed ? (lang === 'lo' ? 'ພິມແລ້ວ' : 'Printed') : lang === 'lo' ? 'ພິມ' : 'Print'}</span>
                   </button>
 
                   {t.status === 'pending' && (
@@ -830,16 +844,16 @@ export function KdsView({
                       <button
                         type="button"
                         onClick={() => void updateKitchenTicketStatus(t, 'preparing')}
-                        className="flex-1 py-2 rounded-lg bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 cursor-pointer"
+                        className="flex-1 py-1 px-1.5 rounded-lg bg-amber-600 text-white text-[10.5px] font-bold hover:bg-amber-700 cursor-pointer whitespace-nowrap"
                       >
-                        {lang === 'lo' ? 'ເລີ່ມປຸງແຕ່ງ' : 'Start'}
+                        {lang === 'lo' ? 'ກຳລັງເຮັດ' : 'Start'}
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleCompleteTicket(t)}
-                        className="flex-1 py-2 rounded-lg bg-[#14532D] text-white text-xs font-bold hover:bg-[#166534] inline-flex items-center justify-center gap-1 cursor-pointer"
+                        className="flex-1 py-1 px-1.5 rounded-lg bg-[#14532D] text-white text-[10.5px] font-bold hover:bg-[#166534] inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
                         <span>{lang === 'lo' ? 'ພ້ອມເສີບ' : 'Ready'}</span>
                       </button>
                     </>
@@ -849,15 +863,15 @@ export function KdsView({
                     <button
                       type="button"
                       onClick={() => void handleCompleteTicket(t)}
-                      className="flex-1 py-2 rounded-lg bg-[#14532D] text-white text-xs font-bold hover:bg-[#166534] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="flex-1 py-1 px-2 rounded-lg bg-[#14532D] text-white text-[10.5px] font-bold hover:bg-[#166534] inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                     >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{lang === 'lo' ? 'ສຳເລັດ / ພ້ອມເສີບ' : 'Mark Ready'}</span>
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span>{lang === 'lo' ? 'ພ້ອມເສີບ' : 'Mark Ready'}</span>
                     </button>
                   )}
 
                   {t.status === 'ready' && (
-                    <span className="text-xs font-bold text-[#15803D]">
+                    <span className="text-[10.5px] font-bold text-[#15803D] px-2">
                       {lang === 'lo' ? 'ສຳເລັດແລ້ວ' : 'Completed'}
                     </span>
                   )}

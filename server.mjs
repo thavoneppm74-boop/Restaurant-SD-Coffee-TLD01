@@ -57,27 +57,178 @@ function ensureDistBuildInBackground() {
   }
 }
 
+function getRankedLanInterfaces() {
+  const nets = os.networkInterfaces();
+  const entries = [];
+  for (const name of Object.keys(nets)) {
+    const lowerName = name.toLowerCase();
+    const isVirtual =
+      lowerName.includes('vethernet') ||
+      lowerName.includes('wsl') ||
+      lowerName.includes('hyper-v') ||
+      lowerName.includes('vmware') ||
+      lowerName.includes('virtualbox') ||
+      lowerName.includes('docker') ||
+      lowerName.includes('vbox');
+    const isUsb =
+      lowerName.includes('usb') ||
+      lowerName.includes('rndis') ||
+      lowerName.includes('tether') ||
+      lowerName.includes('apple');
+
+    for (const net of nets[name] || []) {
+      const isV4 = net.family === 'IPv4' || String(net.family) === '4';
+      const addr = net.address || '';
+      if (!isV4 || net.internal || !addr) continue;
+      // Exclude APIPA link-local addresses (169.254.x.x)
+      if (addr.startsWith('169.254.')) continue;
+
+      let score = 0;
+      if (!isVirtual) score += 100;
+      if (addr.startsWith('192.168.')) score += 50;
+      else if (addr.startsWith('10.')) score += 30;
+      else if (/^172\.(1[6-9]|2\d|3[01])\./.test(addr)) score += 20;
+      if (lowerName.includes('wi-fi') || lowerName.includes('wifi') || lowerName.includes('wlan')) score += 15;
+      if (lowerName.includes('ethernet') && !isVirtual) score += 12;
+      if (isUsb) score += 10;
+
+      entries.push({ ip: addr, name, isUsb, isVirtual, score });
+    }
+  }
+
+  entries.sort((a, b) => b.score - a.score || a.ip.localeCompare(b.ip));
+  const seen = new Set();
+  const uniqueEntries = [];
+  for (const entry of entries) {
+    if (!seen.has(entry.ip)) {
+      seen.add(entry.ip);
+      uniqueEntries.push(entry);
+    }
+  }
+  return uniqueEntries;
+}
+
+// In-memory Local Screen Bridge for Shop Wi-Fi & USB-tethered tablets (Screen 2 / 3 / 4 / Tables TV)
+const localBridgeState = {
+  updatedAtMs: 0,
+  branches: [],
+  settingsSummary: null,
+  customerDisplays: {},
+  kitchenTickets: [],
+  publicTables: [],
+  tableReservations: [],
+  productsSummary: [],
+  pendingKdsActions: [],
+};
+
 const app = express();
 const port = Number(process.env.PORT) || 3000;
 
 app.disable('x-powered-by');
+app.use(express.json({ limit: '2mb' }));
 
 app.get(['/healthz', '/health', '/_ah/health'], (_req, res) => {
   res.status(200).json({ ok: true, buildState });
 });
 
 app.get('/api/network-info', (_req, res) => {
-  const nets = os.networkInterfaces();
-  const ips = [];
-  for (const name of Object.keys(nets)) {
-    for (const net of nets[name] || []) {
-      const isV4 = net.family === 'IPv4' || String(net.family) === '4';
-      if (isV4 && !net.internal && net.address) {
-        ips.push(net.address);
+  const interfaces = getRankedLanInterfaces();
+  const ips = interfaces.map((e) => e.ip);
+  res.status(200).json({
+    ips,
+    interfaces,
+    port,
+    localBridgeAvailable: true,
+  });
+});
+
+app.get('/api/local-bridge/state', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.status(200).json({
+    available: true,
+    ready: localBridgeState.updatedAtMs > 0,
+    ...localBridgeState,
+  });
+});
+
+app.post('/api/local-bridge/push', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (Array.isArray(body.branches)) {
+    localBridgeState.branches = body.branches;
+  }
+  if (body.settingsSummary && typeof body.settingsSummary === 'object') {
+    localBridgeState.settingsSummary = body.settingsSummary;
+  }
+  if (body.customerDisplay && typeof body.customerDisplay === 'object' && body.customerDisplay.branchId) {
+    localBridgeState.customerDisplays[String(body.customerDisplay.branchId)] = body.customerDisplay;
+  }
+  if (body.customerDisplays && typeof body.customerDisplays === 'object') {
+    for (const [k, v] of Object.entries(body.customerDisplays)) {
+      if (v && typeof v === 'object') {
+        localBridgeState.customerDisplays[k] = v;
       }
     }
   }
-  res.status(200).json({ ips, port });
+  if (Array.isArray(body.kitchenTickets)) {
+    localBridgeState.kitchenTickets = body.kitchenTickets;
+  }
+  if (Array.isArray(body.publicTables)) {
+    localBridgeState.publicTables = body.publicTables;
+  }
+  if (Array.isArray(body.tableReservations)) {
+    localBridgeState.tableReservations = body.tableReservations;
+  }
+  if (Array.isArray(body.productsSummary)) {
+    localBridgeState.productsSummary = body.productsSummary;
+  }
+  localBridgeState.updatedAtMs = Date.now();
+  res.status(200).json({
+    ok: true,
+    updatedAtMs: localBridgeState.updatedAtMs,
+    pendingKdsActions: localBridgeState.pendingKdsActions,
+  });
+});
+
+app.post('/api/local-bridge/kds-action', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const ticketId = typeof body.ticketId === 'string' ? body.ticketId.trim() : '';
+  const status = typeof body.status === 'string' ? body.status.trim() : '';
+  const printed = typeof body.printed === 'boolean' ? body.printed : undefined;
+
+  if (!ticketId || !['pending', 'preparing', 'ready', 'cancelled'].includes(status)) {
+    return res.status(400).json({ ok: false, error: 'Invalid KDS action payload' });
+  }
+
+  const action = {
+    id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    ticketId,
+    status,
+    printed,
+    createdAtMs: Date.now(),
+  };
+  localBridgeState.pendingKdsActions = [...localBridgeState.pendingKdsActions.slice(-99), action];
+
+  // Optimistic update in memory so all USB/Wi-Fi KDS tablets reflect immediately
+  localBridgeState.kitchenTickets = localBridgeState.kitchenTickets.map((t) =>
+    t && t.id === ticketId
+      ? {
+          ...t,
+          status,
+          printed: printed ?? t.printed,
+        }
+      : t,
+  );
+  localBridgeState.updatedAtMs = Date.now();
+
+  return res.status(200).json({ ok: true, action });
+});
+
+app.post('/api/local-bridge/ack-actions', (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? new Set(req.body.ids.map(String)) : new Set();
+  if (ids.size > 0) {
+    localBridgeState.pendingKdsActions = localBridgeState.pendingKdsActions.filter((a) => !ids.has(a.id));
+  }
+  res.status(200).json({ ok: true, remaining: localBridgeState.pendingKdsActions.length });
 });
 
 app.use(

@@ -4,7 +4,7 @@ cd /d "%~dp0"
 title Restaurant and SD Coffee TLD - Auto Deploy ^& Desktop App Installer
 
 set "PROJECT_ID=restau-coffees-shop-tld"
-set "APP_URL=https://restau-coffees-shop-tld.web.app"
+set "APP_URL=https://restau-coffees-shop-tld.firebaseapp.com"
 
 echo ============================================================
 echo   Restaurant and SD Coffee TLD - Auto Firebase Hosting ^& Desktop Icon
@@ -155,7 +155,7 @@ if exist "%~dp0public\favicon.ico" (
   copy /Y "%~dp0favicon.ico" "%ICON_DIR%\app.ico" >nul
 )
 
-set "ALT_URL=https://restau-coffees-shop-tld.firebaseapp.com"
+set "ALT_URL=https://restau-coffees-shop-tld.web.app"
 set "OPEN_MODE=web"
 set "FINAL_URL=%APP_URL%"
 
@@ -248,6 +248,11 @@ if not "%PS_ERR%"=="0" (
 )
 
 where ie4uinit.exe >nul 2>&1 && ie4uinit.exe -show >nul 2>&1
+
+netsh advfirewall firewall show rule name="Restaurant and SD Coffee TLD LAN 4173" >nul 2>&1
+if errorlevel 1 (
+  netsh advfirewall firewall add rule name="Restaurant and SD Coffee TLD LAN 4173" dir=in action=allow protocol=TCP localport=4173 profile=any >nul 2>&1
+)
 
 echo.
 echo ============================================================

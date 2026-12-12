@@ -17,10 +17,16 @@ import { labelTableName, labelTableZone } from '../constants/i18n';
 import { useCafe } from '../context/CafeContext';
 import type { PublicTable, TableStatus } from '../types/cafe';
 import { sortTablesByZoneAndNumber } from '../utils/cafeMath';
-import { getShareableBaseUrl } from '../utils/displayLinks';
+import { getShareableBaseUrl, type ShareScreenKey } from '../utils/displayLinks';
 import { BrandLogo } from './BrandLogo';
 
-export function LiveTableBoardView({ inDetachedWindow = false }: { inDetachedWindow?: boolean } = {}) {
+export function LiveTableBoardView({
+  inDetachedWindow = false,
+  detachedKey = 'tables_tv',
+}: {
+  inDetachedWindow?: boolean;
+  detachedKey?: ShareScreenKey;
+} = {}) {
   const {
     lang,
     setLang,
@@ -29,6 +35,7 @@ export function LiveTableBoardView({ inDetachedWindow = false }: { inDetachedWin
     settings,
     displayBranchId,
     effectiveBranchId,
+    detectedLanOrigins,
     accessStatus,
     can,
     exitDisplayScreen,
@@ -48,6 +55,7 @@ export function LiveTableBoardView({ inDetachedWindow = false }: { inDetachedWin
   const [now, setNow] = useState(() => new Date());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const qrCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!manualBranchSelected && resolvedDefaultBranch && branchId !== resolvedDefaultBranch) {
@@ -61,14 +69,15 @@ export function LiveTableBoardView({ inDetachedWindow = false }: { inDetachedWin
   }, []);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+    const targetDoc = containerRef.current?.ownerDocument || document;
+    const onFsChange = () => setIsFullscreen(Boolean(targetDoc.fullscreenElement));
+    targetDoc.addEventListener('fullscreenchange', onFsChange);
+    return () => targetDoc.removeEventListener('fullscreenchange', onFsChange);
+  }, [inDetachedWindow]);
 
   const orderPageUrl = useMemo(() => {
-    return `${getShareableBaseUrl()}/?order=1`;
-  }, []);
+    return `${getShareableBaseUrl(undefined, detectedLanOrigins[0])}/?order=1`;
+  }, [detectedLanOrigins]);
 
   useEffect(() => {
     if (!qrCanvasRef.current) return;
@@ -87,10 +96,11 @@ export function LiveTableBoardView({ inDetachedWindow = false }: { inDetachedWin
 
   const toggleFullscreen = async () => {
     try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
+      const targetDoc = containerRef.current?.ownerDocument || document;
+      if (!targetDoc.fullscreenElement) {
+        await targetDoc.documentElement.requestFullscreen();
       } else {
-        await document.exitFullscreen();
+        await targetDoc.exitFullscreen();
       }
     } catch {
       // ignore fullscreen restrictions
@@ -184,7 +194,7 @@ export function LiveTableBoardView({ inDetachedWindow = false }: { inDetachedWin
   const storeName = (lang === 'lo' ? settings.businessNameLo || settings.businessName : settings.businessName) || 'Restaurant and SD Coffee TLD';
 
   return (
-    <div className="min-h-screen bg-[#FAF7F2] text-[#1A241E] flex flex-col">
+    <div ref={containerRef} className="min-h-screen bg-[#FAF7F2] text-[#1A241E] flex flex-col">
       {/* Header */}
       <header className="px-4 sm:px-6 py-3.5 bg-gradient-to-r from-[#14532D] to-[#1D6A3B] text-white flex flex-wrap items-center justify-between gap-3 shadow-md">
         <div className="flex items-center gap-3 min-w-0">
@@ -250,23 +260,23 @@ export function LiveTableBoardView({ inDetachedWindow = false }: { inDetachedWin
             <span>{lang === 'lo' ? 'EN' : 'ລາວ'}</span>
           </button>
 
-          {inDetachedWindow ? (
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            className="h-9 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ TV') : isFullscreen ? 'Exit' : 'TV Fullscreen'}</span>
+          </button>
+
+          {inDetachedWindow && (
             <button
               type="button"
-              onClick={closeDetachedWindow}
+              onClick={() => closeDetachedWindow(detachedKey)}
               className="h-9 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
               <span>{lang === 'lo' ? 'ປິດຈໍ TV' : 'Close'}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void toggleFullscreen()}
-              className="h-9 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{lang === 'lo' ? (isFullscreen ? 'ອອກເຕັມຈໍ' : 'ເຕັມຈໍ TV') : isFullscreen ? 'Exit' : 'TV Fullscreen'}</span>
             </button>
           )}
         </div>

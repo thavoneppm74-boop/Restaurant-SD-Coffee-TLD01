@@ -34,11 +34,13 @@ function AppContent() {
     appSurface,
     displayMode,
     displayStation,
-    detachedScreen,
+    detachedScreens,
     screenModalState,
     closeScreenModal,
+    isLocalBridgeDisplay,
     can,
     setActiveView,
+    exitDisplayScreen,
     lang,
     settings,
   } = useCafe();
@@ -58,18 +60,27 @@ function AppContent() {
   }, [accessStatus, activeView, can, displayMode, setActiveView]);
 
   const detachedPortal =
-    detachedScreen && detachedScreen.containerEl
-      ? createPortal(
-          detachedScreen.mode === 'customer' ? (
-            <CustomerDisplayView inDetachedWindow />
-          ) : detachedScreen.mode === 'tables' ? (
-            <LiveTableBoardView inDetachedWindow />
-          ) : (
-            <KdsView initialStation={detachedScreen.station} standalone inDetachedWindow />
-          ),
-          detachedScreen.containerEl,
-        )
-      : null;
+    detachedScreens.length > 0 ? (
+      <>
+        {detachedScreens.map((entry) =>
+          entry.containerEl
+            ? createPortal(
+                entry.mode === 'customer' ? (
+                  <CustomerDisplayView inDetachedWindow detachedKey={entry.key} />
+                ) : entry.mode === 'tables' ? (
+                  <LiveTableBoardView inDetachedWindow detachedKey={entry.key} />
+                ) : entry.mode === 'online_store' ? (
+                  <PublicOrderingView inDetachedWindow detachedKey={entry.key} />
+                ) : (
+                  <KdsView initialStation={entry.station} standalone inDetachedWindow detachedKey={entry.key} />
+                ),
+                entry.containerEl,
+                entry.key,
+              )
+            : null,
+        )}
+      </>
+    ) : null;
 
   if (displayMode === 'customer') {
     return (
@@ -90,23 +101,36 @@ function AppContent() {
   }
 
   if (displayMode === 'kds') {
-    if (accessStatus !== 'ready') {
+    if (accessStatus !== 'ready' && !isLocalBridgeDisplay) {
       return <AuthGate />;
     }
-    if (!can('kds', 'view')) {
+    if (accessStatus === 'ready' && !can('kds', 'view')) {
       return (
         <div className="min-h-screen bg-[#FAF7F2] flex items-center justify-center p-6">
-          <div className="surface-card rounded-2xl p-8 text-center text-sm text-[#526056] max-w-md">
-            {lang === 'lo'
-              ? 'ບັນຊີຂອງທ່ານຍັງບໍ່ມີສິດເຂົ້າເຖິງໜ້າຈໍຄົວ/ບາ (KDS). ກະລຸນາຕິດຕໍ່ເຈົ້າຂອງຮ້ານ.'
-              : 'Your account does not have view access to the Kitchen/Bar Display (KDS).'}
+          <div className="surface-card rounded-2xl p-8 text-center text-sm text-[#526056] max-w-md space-y-4">
+            <div>
+              {lang === 'lo'
+                ? 'ບັນຊີຂອງທ່ານຍັງບໍ່ມີສິດເຂົ້າເຖິງໜ້າຈໍຄົວ/ບາ (KDS). ກະລຸນາຕິດຕໍ່ເຈົ້າຂອງຮ້ານ.'
+                : 'Your account does not have view access to the Kitchen/Bar Display (KDS).'}
+            </div>
+            <button
+              type="button"
+              onClick={exitDisplayScreen}
+              className="px-4 py-2 rounded-xl bg-[#14532D] text-white text-xs font-bold cursor-pointer"
+            >
+              {lang === 'lo' ? 'ກັບຄືນໜ້າຫຼັກ' : 'Back to App'}
+            </button>
           </div>
         </div>
       );
     }
     return (
       <>
-        <KdsView initialStation={displayStation} standalone />
+        <KdsView
+          initialStation={displayStation}
+          standalone
+          isLocalBridgeMode={accessStatus !== 'ready' && isLocalBridgeDisplay}
+        />
         <ConfirmModal />
         <PrintModal />
         {detachedPortal}

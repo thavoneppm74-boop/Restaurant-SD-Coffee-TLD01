@@ -2157,9 +2157,9 @@ export function PosView() {
   };
 
   return (
-    <div className="grid grid-cols-12 gap-2.5 xl:gap-3 items-start">
+    <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 xl:gap-3 items-start">
       {/* Left Menu & Tables Section (Expands to 12 cols when bill is hidden) */}
-      <div className={`${isBillVisible ? 'col-span-7 min-w-0' : 'col-span-12 min-w-0'} space-y-2.5 xl:space-y-3`}>
+      <div className={`${isBillVisible ? 'md:col-span-7 min-w-0' : 'md:col-span-12 min-w-0'} space-y-2.5 xl:space-y-3`}>
         {/* Mode Bar, Table Selector (dine_in only), and Open Bills */}
         <div className="surface-card rounded-2xl p-2.5 xl:p-3 space-y-2 xl:space-y-2.5 overflow-hidden">
           <WheelScrollStrip className="flex items-center gap-2 pt-2 pb-0.5 pl-0.5 pr-1 max-w-full">
@@ -3412,7 +3412,7 @@ export function PosView() {
                 {lang === 'lo' ? 'ບໍ່ພົບລາຍການບິນໃນຊ່ວງເວລາ ຫຼື ເງື່ອນໄຂທີ່ເລືອກ.' : 'No bills found for the selected period or filter.'}
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[62vh] overflow-y-auto pr-0.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start max-h-[62vh] overflow-y-auto pr-0.5">
                 {historyAnalytics.visibleOrders.map((ord) => {
                   const activeLines = ord.items.filter((i) => !i.voided);
                   const isCreditOrd =
@@ -3780,12 +3780,12 @@ export function PosView() {
         const isReservedTable = billTable?.status === 'reserved';
 
         return (
-        <div className="col-span-5 min-w-0">
+        <div className="md:col-span-5 min-w-0">
         <div
           ref={billPanelRef}
-          className="surface-card rounded-2xl p-2.5 xl:p-4 sticky top-14 xl:top-16 scroll-mt-20 space-y-2.5 xl:space-y-3.5 overflow-hidden"
+          className="surface-card rounded-2xl p-2.5 xl:p-3.5 md:sticky md:top-14 xl:top-16 scroll-mt-20 space-y-2 xl:space-y-2.5 overflow-hidden"
         >
-          <div className="flex items-start justify-between gap-1.5 xl:gap-2 border-b border-[#E5DFD3] pb-2 xl:pb-3 min-w-0">
+          <div className="flex items-start justify-between gap-1.5 xl:gap-2 border-b border-[#E5DFD3] pb-2 min-w-0">
             <div className="min-w-0 flex-1">
               <div className="text-xs xl:text-sm font-bold text-[#1A241E] truncate">
                 {activeOrder
@@ -4293,10 +4293,10 @@ export function PosView() {
             </div>
           )}
 
-          {/* Line Items */}
-          <div className="max-h-[300px] overflow-y-auto divide-y divide-[#E5DFD3]">
+          {/* Line Items (hugs exact item count and expands smoothly as items increase) */}
+          <div className="max-h-[40vh] md:max-h-[300px] overflow-y-auto divide-y divide-[#E5DFD3]">
             {!activeOrder || activeOrder.items.length === 0 ? (
-              <div className="py-10 text-center text-xs text-[#526056]">
+              <div className="py-4 text-center text-xs text-[#526056]">
                 {lang === 'lo' ? 'ຍັງບໍ່ມີລາຍການອາຫານໃນບິນ' : 'No items in current ticket'}
               </div>
             ) : (
@@ -4309,7 +4309,7 @@ export function PosView() {
                 );
                 const lineServingGroups = !item.voided ? getServingGroupsForLine(item) : [];
                 return (
-                  <div key={item.lineId} className={`py-2.5 flex items-start justify-between gap-2 ${item.voided ? 'opacity-45 line-through' : ''}`}>
+                  <div key={item.lineId} className={`py-1.5 xl:py-2 flex items-start justify-between gap-2 ${item.voided ? 'opacity-45 line-through' : ''}`}>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-start justify-between gap-1.5">
                         <div className="text-xs font-bold text-[#1A241E] min-w-0">

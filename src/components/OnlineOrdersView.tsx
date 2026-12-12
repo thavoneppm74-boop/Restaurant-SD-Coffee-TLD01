@@ -409,7 +409,7 @@ export function OnlineOrdersView() {
             {lang === 'lo' ? 'ບໍ່ມີອໍເດີສັ່ງອາຫານອອນລາຍໃນໝວດນີ້.' : 'No online food orders in this filter.'}
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-start pt-1.5">
             {visibleOrders.map((ord) => {
               const branch = branches.find((b) => b.id === ord.branchId);
               const isDelivery = ord.orderType === 'delivery';
@@ -430,7 +430,7 @@ export function OnlineOrdersView() {
               return (
                 <div
                   key={ord.id}
-                  className={`rounded-2xl p-3.5 xl:p-5 space-y-3 xl:space-y-4 min-w-0 overflow-hidden ${
+                  className={`rounded-2xl p-3.5 xl:p-4 space-y-2.5 xl:space-y-3 min-w-0 overflow-hidden ${
                     isCancelled
                       ? 'border-2 border-red-300 bg-gradient-to-br from-white via-[#FFF7F7] to-[#FEE2E2] shadow-xs'
                       : isDelivery
@@ -673,7 +673,7 @@ export function OnlineOrdersView() {
             {lang === 'lo' ? 'ບໍ່ມີລາຍການຈອງໂຕະອອນລາຍໃນໝວດນີ້.' : 'No online table reservations in this filter.'}
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-start pt-1.5">
             {visibleReservations.map((res) => renderReservationCard(res))}
           </div>
         )}

@@ -18,7 +18,14 @@ import {
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   auth,
   db,
@@ -116,7 +123,15 @@ import { buildAutoRecipeDraft } from '../utils/autoRecipe';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { playNewOrderSound, playOrderReadySound } from '../utils/soundAlerts';
 import { translateEnglishToLao, translateLaoToEnglish } from '../utils/laoTranslator';
-import { shareKeyToDisplayParams, supportsDocumentPip, type ShareScreenKey } from '../utils/displayLinks';
+import {
+  canUseLocalServerBridge,
+  isEmbeddedIframe,
+  isLocalLoopbackHost,
+  isPrivateLanHost,
+  shareKeyToDisplayParams,
+  supportsDocumentPip,
+  type ShareScreenKey,
+} from '../utils/displayLinks';
 
 const LEGACY_BRAND_NAMES = new Set(['SabaiBistro & Café', 'ສະບາຍບິສໂທຣ & ຄາເຟ່', 'SabaiBistro', 'ສະບາຍບິສໂທຣ']);
 
@@ -138,6 +153,16 @@ function normalizeTagline(value: unknown): string {
 
 export type AccessStatus = 'loading' | 'signed_out' | 'uninvited' | 'inactive' | 'ready';
 export type AppSurface = 'staff' | 'online_store';
+
+export interface DetachedScreenEntry {
+  key: ShareScreenKey;
+  mode: 'customer' | 'kds' | 'tables' | 'online_store';
+  station: DisplayStationParam;
+  branchId: string;
+  containerEl: HTMLElement;
+  pipWindow: Window;
+  usedPip?: boolean;
+}
 
 export interface PrintModalPayload {
   kind: 'receipt' | 'statement' | 'kitchen_ticket' | 'payslip' | 'expense_receipt';
@@ -377,16 +402,15 @@ interface CafeContextValue {
   screenModalState: { open: boolean; mode: ShareScreenKey };
   openScreenModal: (mode?: ShareScreenKey) => void;
   closeScreenModal: () => void;
-  detachedScreen: {
-    key: ShareScreenKey;
-    mode: 'customer' | 'kds' | 'tables';
-    station: DisplayStationParam;
-    branchId: string;
-    containerEl: HTMLElement;
-    pipWindow: Window;
-  } | null;
+  detachedScreen: DetachedScreenEntry | null;
+  detachedScreens: DetachedScreenEntry[];
   launchDetachedWindow: (key: ShareScreenKey, branchId?: string) => Promise<boolean>;
-  closeDetachedWindow: () => void;
+  closeDetachedWindow: (key?: ShareScreenKey | unknown) => void;
+  detectedLanOrigins: string[];
+  detectedLanEntries: { url: string; name: string; isUsb: boolean }[];
+  localBridgeSupported: boolean;
+  isLocalBridgeDisplay: boolean;
+  localCustomerDisplays: Record<string, CustomerDisplayState>;
   activeView: ModuleKey;
   setActiveView: (v: ModuleKey) => void;
   posRequestedTableId: string | null;
@@ -798,15 +822,16 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     open: false,
     mode: 'cfd',
   });
-  const [detachedScreen, setDetachedScreen] = useState<{
-    key: ShareScreenKey;
-    mode: 'customer' | 'kds' | 'tables';
-    station: DisplayStationParam;
-    branchId: string;
-    containerEl: HTMLElement;
-    pipWindow: Window;
-  } | null>(null);
-  const detachedWinRef = useRef<Window | null>(null);
+  const [detachedScreens, setDetachedScreens] = useState<DetachedScreenEntry[]>([]);
+  const detachedWinsRef = useRef<Map<ShareScreenKey, { win: Window; usedPip?: boolean }>>(new Map());
+  const detachedScreen = detachedScreens[0] || null;
+  const [detectedLanOrigins, setDetectedLanOrigins] = useState<string[]>([]);
+  const [detectedLanEntries, setDetectedLanEntries] = useState<{ url: string; name: string; isUsb: boolean }[]>([]);
+  const [localBridgeSupported, setLocalBridgeSupported] = useState(false);
+  const [localBridgeReady, setLocalBridgeReady] = useState(false);
+  const [localCustomerDisplays, setLocalCustomerDisplays] = useState<Record<string, CustomerDisplayState>>({});
+  const latestCustomerDisplaysRef = useRef<Record<string, CustomerDisplayState>>({});
+  const processedBridgeActionIdsRef = useRef<Set<string>>(new Set());
 
   const openScreenModal = useCallback((mode: ShareScreenKey = 'cfd') => {
     setScreenModalState({ open: true, mode });
@@ -816,27 +841,64 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     setScreenModalState((prev) => ({ ...prev, open: false }));
   }, []);
 
-  const closeDetachedWindow = useCallback(() => {
-    if (detachedWinRef.current && !detachedWinRef.current.closed) {
-      try {
-        detachedWinRef.current.close();
-      } catch {
-        // ignore close errors
+  const closeDetachedWindow = useCallback((key?: ShareScreenKey | unknown) => {
+    if (typeof key === 'string') {
+      const targetKey = key as ShareScreenKey;
+      const entry = detachedWinsRef.current.get(targetKey);
+      if (entry?.win && !entry.win.closed) {
+        try {
+          entry.win.close();
+        } catch {
+          // ignore close errors
+        }
+      }
+      detachedWinsRef.current.delete(targetKey);
+      setDetachedScreens((prev) => prev.filter((item) => item.key !== targetKey));
+      return;
+    }
+
+    for (const [, entry] of detachedWinsRef.current.entries()) {
+      if (entry.win && !entry.win.closed) {
+        try {
+          entry.win.close();
+        } catch {
+          // ignore close errors
+        }
       }
     }
-    detachedWinRef.current = null;
-    setDetachedScreen(null);
+    detachedWinsRef.current.clear();
+    setDetachedScreens([]);
   }, []);
 
   useEffect(() => {
-    return () => {
-      if (detachedWinRef.current && !detachedWinRef.current.closed) {
-        try {
-          detachedWinRef.current.close();
-        } catch {
-          // ignore
+    if (detachedScreens.length === 0) return;
+    const poll = window.setInterval(() => {
+      const closedKeys: ShareScreenKey[] = [];
+      for (const [k, entry] of detachedWinsRef.current.entries()) {
+        if (!entry.win || entry.win.closed) {
+          closedKeys.push(k);
         }
       }
+      if (closedKeys.length > 0) {
+        for (const k of closedKeys) detachedWinsRef.current.delete(k);
+        setDetachedScreens((prev) => prev.filter((item) => !closedKeys.includes(item.key) && !item.pipWindow.closed));
+      }
+    }, 800);
+    return () => window.clearInterval(poll);
+  }, [detachedScreens.length]);
+
+  useEffect(() => {
+    return () => {
+      for (const [, entry] of detachedWinsRef.current.entries()) {
+        if (entry.win && !entry.win.closed) {
+          try {
+            entry.win.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      detachedWinsRef.current.clear();
     };
   }, []);
 
@@ -1012,6 +1074,19 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     handleFirestoreError(err, op, path);
   }, []);
 
+  const publicStorefrontErrorHandler = useCallback((err: unknown, op: OperationType, path: string) => {
+    if (isQuotaExceededError(err)) {
+      console.warn(`Firestore quota exceeded on ${op} (${path}) — serving cached storefront data.`);
+      setQuotaExceededError(true);
+      return;
+    }
+    if (isFirestorePermissionDenied(err)) {
+      console.warn(`Public storefront listener fallback (${op} ${path}):`, err);
+      return;
+    }
+    handleFirestoreError(err, op, path);
+  }, []);
+
   // Connection test on boot
   useEffect(() => {
     void testConnection();
@@ -1054,7 +1129,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             });
           }
         },
-        (err) => quotaSafeErrorHandler(err, OperationType.GET, 'businessSettings/main'),
+        (err) => publicStorefrontErrorHandler(err, OperationType.GET, 'businessSettings/main'),
       ),
     );
 
@@ -1065,7 +1140,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
           const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Branch, 'id'>) }));
           setBranches(list);
         },
-        (err) => quotaSafeErrorHandler(err, OperationType.LIST, 'branches'),
+        (err) => publicStorefrontErrorHandler(err, OperationType.LIST, 'branches'),
       ),
     );
 
@@ -1078,7 +1153,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             .sort((a, b) => a.sortOrder - b.sortOrder);
           setCategories(list);
         },
-        (err) => quotaSafeErrorHandler(err, OperationType.LIST, 'categories'),
+        (err) => publicStorefrontErrorHandler(err, OperationType.LIST, 'categories'),
       ),
     );
 
@@ -1088,7 +1163,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         (snap) => {
           setModifierGroups(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ModifierGroup, 'id'>) })));
         },
-        (err) => quotaSafeErrorHandler(err, OperationType.LIST, 'modifierGroups'),
+        (err) => publicStorefrontErrorHandler(err, OperationType.LIST, 'modifierGroups'),
       ),
     );
 
@@ -1098,7 +1173,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         (snap) => {
           setProducts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) })));
         },
-        (err) => quotaSafeErrorHandler(err, OperationType.LIST, 'products'),
+        (err) => publicStorefrontErrorHandler(err, OperationType.LIST, 'products'),
       ),
     );
 
@@ -1124,7 +1199,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         (snap) => {
           setPublicTables(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PublicTable, 'id'>) })));
         },
-        (err) => quotaSafeErrorHandler(err, OperationType.LIST, 'publicTables'),
+        (err) => publicStorefrontErrorHandler(err, OperationType.LIST, 'publicTables'),
       ),
     );
 
@@ -1140,12 +1215,12 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             })),
           );
         },
-        (err) => quotaSafeErrorHandler(err, OperationType.LIST, 'publicTableSlots'),
+        (err) => publicStorefrontErrorHandler(err, OperationType.LIST, 'publicTableSlots'),
       ),
     );
 
     return () => unsubs.forEach((u) => u());
-  }, [quotaSafeErrorHandler]);
+  }, [publicStorefrontErrorHandler]);
 
   const syncPublicTableMirror = useCallback(async (tbl: DiningTable) => {
     try {
@@ -1621,6 +1696,13 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
 
   // Auth State & Profile Resolution
   useEffect(() => {
+    if (!isEmbeddedIframe()) {
+      void getRedirectResult(auth).catch((err) => {
+        if (err && typeof err === 'object' && 'message' in err) {
+          console.warn('Google redirect sign-in notice:', (err as Error).message);
+        }
+      });
+    }
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       setAuthError(null);
@@ -2258,30 +2340,83 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
 
   const launchDetachedWindow = useCallback(
     async (key: ShareScreenKey, branchId?: string): Promise<boolean> => {
-      if (!supportsDocumentPip()) return false;
-      const mapped = shareKeyToDisplayParams(key);
+      const mapped =
+        key === 'customer'
+          ? { mode: 'online_store' as const, station: 'all' as DisplayStationParam }
+          : shareKeyToDisplayParams(key);
       if (mapped.mode === 'none') return false;
       const cleanBr = sanitizeBranchDocId(branchId || effectiveBranchId) || effectiveBranchId;
-      try {
-        const pipApi = (
-          window as unknown as {
-            documentPictureInPicture: {
-              requestWindow: (opts?: { width?: number; height?: number }) => Promise<Window>;
-            };
-          }
-        ).documentPictureInPicture;
-        if (detachedWinRef.current && !detachedWinRef.current.closed) {
-          try {
-            detachedWinRef.current.close();
-          } catch {
-            // ignore
-          }
-        }
-        const pipWin = await pipApi.requestWindow({ width: 1120, height: 740 });
-        pipWin.document.title = 'Restaurant and SD Coffee TLD — External Display';
-        pipWin.document.body.className = 'm-0 p-0 bg-[#FAF7F2] text-[#1A241E]';
 
-        // Try placing directly onto extended HDMI/USB Monitor 2 if browser grants Window Management
+      const existing = detachedWinsRef.current.get(key);
+      if (existing?.win && !existing.win.closed) {
+        try {
+          existing.win.close();
+        } catch {
+          // ignore
+        }
+        detachedWinsRef.current.delete(key);
+      }
+
+      const winTitle =
+        key === 'cfd'
+          ? 'Restaurant and SD Coffee TLD — Screen 2 (Customer Bill)'
+          : key === 'kds_kitchen'
+            ? 'Restaurant and SD Coffee TLD — Screen 3 (Kitchen KDS)'
+            : key === 'kds_bar'
+              ? 'Restaurant and SD Coffee TLD — Screen 4 (Bar & Dessert)'
+              : key === 'tables_tv'
+                ? 'Restaurant and SD Coffee TLD — Live Tables TV'
+                : 'Restaurant and SD Coffee TLD — Customer Online Ordering';
+
+      let targetWin: Window | null = null;
+      let usedPip = false;
+      const hasActivePip = Array.from(detachedWinsRef.current.values()).some((e) => e.usedPip && !e.win.closed);
+
+      // 1) In standalone top-level browser (installed Windows App / Hosting / Published URL), use Document PiP for the first window if supported
+      if (!isEmbeddedIframe() && supportsDocumentPip() && !hasActivePip) {
+        try {
+          const pipApi = (
+            window as unknown as {
+              documentPictureInPicture: {
+                requestWindow: (opts?: { width?: number; height?: number }) => Promise<Window>;
+              };
+            }
+          ).documentPictureInPicture;
+          targetWin = await pipApi.requestWindow({ width: 1120, height: 740 });
+          usedPip = true;
+        } catch (err) {
+          console.warn('Document PiP unavailable, falling back to detached browser window:', err);
+        }
+      }
+
+      // 2) Synchronous blank-origin detached OS window (works inside AI Studio iframe & all desktop browsers without AI Studio redirect!)
+      if (!targetWin) {
+        const stagger = detachedWinsRef.current.size * 36;
+        const left = Math.max(40, Math.round((window.screenX || 0) + 60 + stagger));
+        const top = Math.max(40, Math.round((window.screenY || 0) + 50 + stagger));
+        const features = `popup=yes,width=1120,height=740,left=${left},top=${top},resizable=yes,scrollbars=yes,menubar=no,toolbar=no,location=no,status=no`;
+        targetWin = window.open('', `tld_screen_${key}`, features);
+      }
+
+      if (!targetWin) {
+        return false;
+      }
+
+      try {
+        const originHref = window.location?.origin ? `${window.location.origin}/` : '';
+        if (!usedPip) {
+          targetWin.document.open();
+          targetWin.document.write(
+            `<!doctype html><html lang="${langRef.current}"><head><meta charset="utf-8">${originHref ? `<base href="${originHref}">` : ''}<meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${winTitle}</title></head><body class="m-0 p-0 bg-[#FAF7F2] text-[#1A241E]"></body></html>`,
+          );
+          targetWin.document.close();
+        } else {
+          targetWin.document.documentElement.lang = langRef.current;
+          targetWin.document.title = winTitle;
+          targetWin.document.body.className = 'm-0 p-0 bg-[#FAF7F2] text-[#1A241E]';
+        }
+
+        // Try placing directly onto extended HDMI/USB Monitor if Chrome Window Management is granted
         try {
           const screenWin = window as unknown as {
             getScreenDetails?: () => Promise<{
@@ -2296,65 +2431,109 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
           };
           if (typeof screenWin.getScreenDetails === 'function') {
             const details = await screenWin.getScreenDetails();
-            const extScreen = details.screens.find((s) => !s.isPrimary);
+            const extScreens = details.screens.filter((s) => !s.isPrimary);
+            const extScreen = extScreens[detachedWinsRef.current.size % Math.max(1, extScreens.length)];
             if (extScreen) {
               const targetW = Math.min(1280, Math.max(800, extScreen.availWidth - 48));
               const targetH = Math.min(820, Math.max(600, extScreen.availHeight - 48));
-              pipWin.resizeTo(targetW, targetH);
-              pipWin.moveTo(extScreen.availLeft + 24, extScreen.availTop + 24);
+              targetWin.resizeTo(targetW, targetH);
+              targetWin.moveTo(extScreen.availLeft + 24, extScreen.availTop + 24);
             }
           }
         } catch {
-          // Window Management optional; user can drag window onto Monitor 2
+          // User can freely drag this separate OS window onto HDMI Monitor 2/3/4
         }
 
-        // Clone styles into detached window so Tailwind and custom fonts render cleanly
+        // Copy <link rel="stylesheet">, <link rel="icon">, and <style> elements from main head
+        const appendedCssHrefs = new Set<string>();
+        const headNodes = Array.from(
+          document.head.querySelectorAll('link[rel="stylesheet"], link[rel="icon"], link[rel="shortcut icon"], style'),
+        );
+        for (const node of headNodes) {
+          try {
+            if (node instanceof HTMLLinkElement && node.href) {
+              if (node.rel === 'stylesheet') {
+                if (appendedCssHrefs.has(node.href)) continue;
+                appendedCssHrefs.add(node.href);
+              }
+              const clonedLink = targetWin.document.createElement('link');
+              clonedLink.rel = node.rel;
+              clonedLink.href = node.href;
+              if (node.type) clonedLink.type = node.type;
+              targetWin.document.head.appendChild(clonedLink);
+            } else if (node instanceof HTMLStyleElement) {
+              const clonedStyle = targetWin.document.createElement('style');
+              clonedStyle.textContent = node.textContent || '';
+              targetWin.document.head.appendChild(clonedStyle);
+            }
+          } catch {
+            // ignore stylesheet copy error
+          }
+        }
+
+        // Also ensure any CSSStyleSheet rules not captured by inline textContent are copied
         for (const sheet of Array.from(document.styleSheets)) {
           try {
             if (sheet.href) {
-              const link = pipWin.document.createElement('link');
+              if (appendedCssHrefs.has(sheet.href)) continue;
+              appendedCssHrefs.add(sheet.href);
+              const link = targetWin.document.createElement('link');
               link.rel = 'stylesheet';
               link.href = sheet.href;
-              pipWin.document.head.appendChild(link);
-            } else if (sheet.cssRules) {
-              const style = pipWin.document.createElement('style');
+              targetWin.document.head.appendChild(link);
+            } else if (sheet.cssRules && !(sheet.ownerNode instanceof HTMLStyleElement && sheet.ownerNode.textContent)) {
+              const style = targetWin.document.createElement('style');
               style.textContent = Array.from(sheet.cssRules)
                 .map((r) => r.cssText)
                 .join('\n');
-              pipWin.document.head.appendChild(style);
+              targetWin.document.head.appendChild(style);
             }
           } catch {
-            // Fallback for cross-origin stylesheet rules: copy <link> href if present
-            if (sheet.ownerNode instanceof HTMLLinkElement && sheet.ownerNode.href) {
-              const link = pipWin.document.createElement('link');
+            if (sheet.ownerNode instanceof HTMLLinkElement && sheet.ownerNode.href && !appendedCssHrefs.has(sheet.ownerNode.href)) {
+              appendedCssHrefs.add(sheet.ownerNode.href);
+              const link = targetWin.document.createElement('link');
               link.rel = 'stylesheet';
               link.href = sheet.ownerNode.href;
-              pipWin.document.head.appendChild(link);
+              targetWin.document.head.appendChild(link);
             }
           }
         }
-        const mountEl = pipWin.document.createElement('div');
-        mountEl.id = 'tld-detached-screen-root';
+
+        targetWin.document.body.innerHTML = '';
+        const mountEl = targetWin.document.createElement('div');
+        mountEl.id = `tld-detached-screen-root-${key}`;
         mountEl.className = 'min-h-screen w-full';
-        pipWin.document.body.appendChild(mountEl);
+        targetWin.document.body.appendChild(mountEl);
 
-        detachedWinRef.current = pipWin;
-        pipWin.addEventListener('pagehide', () => {
-          detachedWinRef.current = null;
-          setDetachedScreen((prev) => (prev?.pipWindow === pipWin ? null : prev));
-        });
+        detachedWinsRef.current.set(key, { win: targetWin, usedPip });
+        const winRef = targetWin;
+        const onClosed = () => {
+          const cur = detachedWinsRef.current.get(key);
+          if (cur?.win === winRef) detachedWinsRef.current.delete(key);
+          setDetachedScreens((prev) => prev.filter((item) => item.pipWindow !== winRef));
+        };
+        targetWin.addEventListener('pagehide', onClosed);
+        targetWin.addEventListener('beforeunload', onClosed);
+        targetWin.focus();
 
-        setDetachedScreen({
+        const nextEntry: DetachedScreenEntry = {
           key,
           mode: mapped.mode,
           station: mapped.station,
           branchId: cleanBr,
           containerEl: mountEl,
-          pipWindow: pipWin,
-        });
+          pipWindow: targetWin,
+          usedPip,
+        };
+        setDetachedScreens((prev) => [...prev.filter((item) => item.key !== key), nextEntry]);
         return true;
       } catch (err) {
-        console.warn('Detached Picture-in-Picture window unavailable:', err);
+        console.warn('Could not initialize detached window:', err);
+        try {
+          targetWin.close();
+        } catch {
+          // ignore
+        }
         return false;
       }
     },
@@ -2391,6 +2570,49 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     return () => ch.close();
   }, [detachedScreen, displayMode]);
 
+  // Discover PC Shop Wi-Fi / USB LAN IPs & Local Screen Bridge support when running on local server.mjs
+  useEffect(() => {
+    if (!canUseLocalServerBridge()) return;
+    let active = true;
+    fetch('/api/network-info')
+      .then(async (res) => {
+        if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) return null;
+        return (await res.json()) as {
+          ips?: string[];
+          interfaces?: { ip: string; name: string; isUsb?: boolean }[];
+          port?: number;
+          localBridgeAvailable?: boolean;
+        };
+      })
+      .then((data) => {
+        if (!active || !data) return;
+        const proto = typeof window !== 'undefined' ? window.location.protocol : 'http:';
+        const portSuffix =
+          typeof window !== 'undefined' && window.location.port
+            ? `:${window.location.port}`
+            : data.port && data.port !== 80 && data.port !== 443
+              ? `:${data.port}`
+              : '';
+        const urls = (data.ips || []).map((ip) => `${proto}//${ip}${portSuffix}`);
+        const entries = (data.interfaces || []).map((it) => ({
+          url: `${proto}//${it.ip}${portSuffix}`,
+          name: it.name || '',
+          isUsb: Boolean(it.isUsb),
+        }));
+        setDetectedLanOrigins(urls);
+        setDetectedLanEntries(entries);
+        if (data.localBridgeAvailable) {
+          setLocalBridgeSupported(true);
+        }
+      })
+      .catch(() => {
+        // optional local server helper
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const logAudit = useCallback(
     async (branchId: string, action: string, entityType: string, entityId: string, details: string) => {
       if (!auth.currentUser) return;
@@ -2417,6 +2639,28 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code = (err as { code?: string } | null)?.code || '';
+      const isPopupIssue =
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/cancelled-popup-request';
+      // On standalone mobile/tablet browsers (NOT inside AI Studio iframe and NOT raw 192.168.x.x LAN),
+      // fallback to full-page redirect so iOS/Android QR scanner browsers can sign in smoothly.
+      if (isPopupIssue && !isEmbeddedIframe() && !isPrivateLanHost() && !isLocalLoopbackHost()) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirErr) {
+          setAuthError(
+            redirErr instanceof Error
+              ? redirErr.message
+              : lang === 'lo'
+                ? 'ເຂົ້າສູ່ລະບົບ Google ບໍ່ສຳເລັດ'
+                : 'Google Sign-In failed',
+          );
+          return;
+        }
+      }
       setAuthError(
         err instanceof Error
           ? err.message
@@ -7546,6 +7790,38 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
 
   const updateKitchenTicketStatus = useCallback(
     async (ticket: KitchenTicket, status: KitchenTicket['status'], printed?: boolean) => {
+      // On local Shop Wi-Fi / USB-tethered KDS tablet without Google Sign-In, relay action to Main POS PC
+      if (accessStatus !== 'ready' && localBridgeSupported) {
+        try {
+          setKitchenTickets((prev) =>
+            prev.map((t) => (t.id === ticket.id ? { ...t, status, printed: printed ?? t.printed } : t)),
+          );
+          const res = await fetch('/api/local-bridge/kds-action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ticketId: ticket.id,
+              status,
+              printed: printed ?? ticket.printed,
+            }),
+          });
+          if (!res.ok) throw new Error('Local bridge KDS action failed');
+          if (status === 'ready') {
+            showToast(
+              lang === 'lo' ? `ສົ່ງສະຖານະພ້ອມເສີບ (${ticket.orderNumber}) ແລ້ວ` : `Marked ${ticket.orderNumber} Ready`,
+              'success',
+            );
+          }
+        } catch (err) {
+          console.error('Local bridge KDS action error:', err);
+          showToast(
+            lang === 'lo' ? 'ບໍ່ສາມາດສົ່ງຄຳສັ່ງຫາເຄື່ອງຫຼັກ POS ໄດ້' : 'Could not sync KDS action to Main POS',
+            'error',
+          );
+        }
+        return;
+      }
+
       try {
         await updateDoc(doc(db, 'kitchenTickets', ticket.id), {
           status,
@@ -7608,7 +7884,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(err, OperationType.UPDATE, `kitchenTickets/${ticket.id}`);
       }
     },
-    [lang, onlineOrders, showToast],
+    [accessStatus, lang, localBridgeSupported, onlineOrders, showToast],
   );
 
   // Finance & Shifts
@@ -8616,7 +8892,17 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       if (sig === lastCustomerDisplaySigRef.current) return;
       lastCustomerDisplaySigRef.current = sig;
 
-      // 1) Zero-latency dual-monitor sync via BroadcastChannel & localStorage
+      // 1) Zero-latency dual-monitor & local Wi-Fi/USB bridge sync
+      latestCustomerDisplaysRef.current[cleanBranchId] = normalized;
+      if (localBridgeSupported && accessStatus === 'ready') {
+        void fetch('/api/local-bridge/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ customerDisplay: normalized }),
+        }).catch(() => {
+          // ignore local bridge push failure
+        });
+      }
       if (typeof window !== 'undefined') {
         try {
           window.localStorage.setItem(`${CUSTOMER_DISPLAY_STORAGE_PREFIX}${cleanBranchId}`, JSON.stringify(normalized));
@@ -8697,8 +8983,212 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         }, 1200);
       }
     },
-    [settings.exchangeRates],
+    [accessStatus, localBridgeSupported, settings.exchangeRates],
   );
+
+  // Refs for local bridge polling without restarting interval
+  const kitchenTicketsRef = useRef(kitchenTickets);
+  useEffect(() => {
+    kitchenTicketsRef.current = kitchenTickets;
+  }, [kitchenTickets]);
+
+  const updateKitchenTicketStatusRef = useRef(updateKitchenTicketStatus);
+  useEffect(() => {
+    updateKitchenTicketStatusRef.current = updateKitchenTicketStatus;
+  }, [updateKitchenTicketStatus]);
+
+  const processPendingBridgeActions = useCallback(
+    async (actions: Array<{ id: string; ticketId: string; status: KitchenTicket['status']; printed?: boolean }>) => {
+      if (!Array.isArray(actions) || actions.length === 0) return;
+      const toAck: string[] = [];
+      for (const act of actions) {
+        if (!act?.id || processedBridgeActionIdsRef.current.has(act.id)) continue;
+        processedBridgeActionIdsRef.current.add(act.id);
+        toAck.push(act.id);
+        const ticket = kitchenTicketsRef.current.find((t) => t.id === act.ticketId);
+        if (ticket) {
+          await updateKitchenTicketStatusRef.current(ticket, act.status, act.printed);
+        }
+      }
+      if (toAck.length > 0) {
+        void fetch('/api/local-bridge/ack-actions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids: toAck }),
+        }).catch(() => {
+          // ignore ack error
+        });
+      }
+    },
+    [],
+  );
+
+  // Main POS PC -> Local Bridge push (branches, settings summary, KDS tickets, tables, reservations)
+  useEffect(() => {
+    if (!localBridgeSupported || accessStatus !== 'ready') return;
+    const timer = window.setTimeout(() => {
+      const payload = {
+        branches,
+        settingsSummary: {
+          businessName: settings.businessName,
+          businessNameLo: settings.businessNameLo,
+          baseCurrency: settings.baseCurrency,
+          exchangeRates: settings.exchangeRates,
+        },
+        customerDisplays: latestCustomerDisplaysRef.current,
+        kitchenTickets,
+        publicTables,
+        tableReservations,
+        productsSummary: products.map((p) => ({
+          id: p.id,
+          sku: p.sku,
+          name: p.name,
+          nameLo: p.nameLo,
+          categoryId: p.categoryId,
+          station: p.station,
+          price: p.price,
+        })),
+      };
+      void fetch('/api/local-bridge/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const json = (await res.json()) as {
+            pendingKdsActions?: Array<{ id: string; ticketId: string; status: KitchenTicket['status']; printed?: boolean }>;
+          };
+          if (json.pendingKdsActions?.length) {
+            void processPendingBridgeActions(json.pendingKdsActions);
+          }
+        })
+        .catch(() => {
+          // ignore bridge push errors
+        });
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [
+    accessStatus,
+    branches,
+    kitchenTickets,
+    localBridgeSupported,
+    processPendingBridgeActions,
+    products,
+    publicTables,
+    settings.baseCurrency,
+    settings.businessName,
+    settings.businessNameLo,
+    settings.exchangeRates,
+    tableReservations,
+  ]);
+
+  // Main POS PC -> Poll for incoming KDS actions from USB/Wi-Fi tablets every 1.2s
+  useEffect(() => {
+    if (!localBridgeSupported || accessStatus !== 'ready') return;
+    const poll = window.setInterval(() => {
+      void fetch('/api/local-bridge/state')
+        .then(async (res) => {
+          if (!res.ok) return null;
+          return (await res.json()) as {
+            pendingKdsActions?: Array<{ id: string; ticketId: string; status: KitchenTicket['status']; printed?: boolean }>;
+          };
+        })
+        .then((data) => {
+          if (data?.pendingKdsActions?.length) {
+            void processPendingBridgeActions(data.pendingKdsActions);
+          }
+        })
+        .catch(() => {
+          // ignore poll errors
+        });
+    }, 1200);
+    return () => window.clearInterval(poll);
+  }, [accessStatus, localBridgeSupported, processPendingBridgeActions]);
+
+  // Unsigned-in Local Wi-Fi / USB Tablet Display Receiver (Screen 2 / Screen 3 KDS / Screen 4 Bar / Tables TV)
+  useEffect(() => {
+    if (!localBridgeSupported || accessStatus === 'ready' || displayMode === 'none') {
+      if (accessStatus === 'ready') setLocalBridgeReady(false);
+      return;
+    }
+
+    let active = true;
+    const syncOnce = () => {
+      void fetch('/api/local-bridge/state')
+        .then(async (res) => {
+          if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) return null;
+          return (await res.json()) as {
+            ready?: boolean;
+            branches?: Branch[];
+            settingsSummary?: Partial<BusinessSettings> | null;
+            customerDisplays?: Record<string, CustomerDisplayState>;
+            kitchenTickets?: KitchenTicket[];
+            publicTables?: PublicTable[];
+            tableReservations?: TableReservation[];
+            productsSummary?: Array<Partial<Product>>;
+          };
+        })
+        .then((data) => {
+          if (!active || !data) return;
+          if (!data.ready) {
+            setLocalBridgeReady(false);
+            return;
+          }
+          setLocalBridgeReady(true);
+          if (data.customerDisplays) {
+            setLocalCustomerDisplays(data.customerDisplays);
+          }
+          if (Array.isArray(data.kitchenTickets)) {
+            setKitchenTickets((prev) => {
+              const prevSig = JSON.stringify(prev.map((t) => `${t.id}:${t.status}:${t.printed}:${t.items?.length}`));
+              const nextSig = JSON.stringify(
+                data.kitchenTickets!.map((t) => `${t.id}:${t.status}:${t.printed}:${t.items?.length}`),
+              );
+              return prevSig === nextSig ? prev : data.kitchenTickets!;
+            });
+          }
+          if (Array.isArray(data.tableReservations)) {
+            setTableReservations((prev) => {
+              const prevSig = JSON.stringify(prev.map((r) => `${r.id}:${r.status}:${r.date}:${r.time}`));
+              const nextSig = JSON.stringify(
+                data.tableReservations!.map((r) => `${r.id}:${r.status}:${r.date}:${r.time}`),
+              );
+              return prevSig === nextSig ? prev : data.tableReservations!;
+            });
+          }
+          if (Array.isArray(data.branches) && data.branches.length > 0) {
+            setBranches((prev) => (prev.length > 0 ? prev : data.branches!));
+          }
+          if (Array.isArray(data.publicTables) && data.publicTables.length > 0) {
+            setPublicTables((prev) => (prev.length > 0 && isOnline ? prev : data.publicTables!));
+          }
+          if (Array.isArray(data.productsSummary) && data.productsSummary.length > 0) {
+            setProducts((prev) => (prev.length > 0 ? prev : (data.productsSummary as Product[])));
+          }
+          if (data.settingsSummary) {
+            setSettings((prev) => ({
+              ...prev,
+              businessName: data.settingsSummary?.businessName || prev.businessName,
+              businessNameLo: data.settingsSummary?.businessNameLo || prev.businessNameLo,
+              exchangeRates: data.settingsSummary?.exchangeRates || prev.exchangeRates,
+            }));
+          }
+        })
+        .catch(() => {
+          // ignore local bridge poll failure
+        });
+    };
+
+    syncOnce();
+    const poll = window.setInterval(syncOnce, 1000);
+    return () => {
+      active = false;
+      window.clearInterval(poll);
+    };
+  }, [accessStatus, displayMode, isOnline, localBridgeSupported]);
+
+  const isLocalBridgeDisplay = localBridgeSupported && accessStatus !== 'ready' && localBridgeReady;
 
   // UAT Checklist & Backup/Restore
   const toggleUatItem = useCallback(
@@ -8836,8 +9326,14 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     openScreenModal,
     closeScreenModal,
     detachedScreen,
+    detachedScreens,
     launchDetachedWindow,
     closeDetachedWindow,
+    detectedLanOrigins,
+    detectedLanEntries,
+    localBridgeSupported,
+    isLocalBridgeDisplay,
+    localCustomerDisplays,
     activeView,
     setActiveView,
     posRequestedTableId,

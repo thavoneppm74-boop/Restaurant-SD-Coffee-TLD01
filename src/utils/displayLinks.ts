@@ -2,12 +2,41 @@ import type { DisplayScreenMode, DisplayStationParam } from '../types/cafe';
 
 export type ShareScreenKey = 'customer' | 'staff' | 'cfd' | 'kds_kitchen' | 'kds_bar' | 'tables_tv';
 
-export const PERMANENT_HOSTING_URL = 'https://restau-coffees-shop-tld.web.app';
-const CUSTOM_DISPLAY_BASE_KEY = 'tld_custom_display_base_url_v1';
+export const PERMANENT_HOSTING_URL = 'https://restau-coffees-shop-tld.firebaseapp.com';
+export const ALT_HOSTING_URL = 'https://restau-coffees-shop-tld.web.app';
+const CUSTOM_DISPLAY_BASE_KEY = 'tld_custom_display_base_url_v2';
 
 export function isAiStudioDevHost(): boolean {
   if (typeof window === 'undefined') return false;
   return window.location.hostname.startsWith('ais-dev-');
+}
+
+export function isCloudFirebaseHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const h = window.location.hostname.toLowerCase();
+  return h.endsWith('.web.app') || h.endsWith('.firebaseapp.com');
+}
+
+export function isLocalLoopbackHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const h = window.location.hostname.toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '0.0.0.0' || h === '::1';
+}
+
+export function isPrivateLanHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const h = window.location.hostname.toLowerCase();
+  return (
+    h.startsWith('192.168.') ||
+    h.startsWith('10.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    h.endsWith('.local')
+  );
+}
+
+export function canUseLocalServerBridge(): boolean {
+  if (typeof window === 'undefined') return false;
+  return !isAiStudioDevHost() && !isCloudFirebaseHost() && (isLocalLoopbackHost() || isPrivateLanHost());
 }
 
 export function isEmbeddedIframe(): boolean {
@@ -19,17 +48,46 @@ export function isEmbeddedIframe(): boolean {
   }
 }
 
+export function isUnreachableQrBaseUrl(rawUrl: string): boolean {
+  const val = rawUrl.trim().toLowerCase();
+  if (!val) return false;
+  if (val.includes('ais-dev-')) return true;
+  if (val.includes('ais-pre-')) {
+    const runningOnSamePre =
+      typeof window !== 'undefined' && window.location.hostname.toLowerCase().startsWith('ais-pre-');
+    if (!runningOnSamePre) return true;
+  }
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(val) ? val : `http://${val}`);
+    const host = parsed.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
 export function getCustomDisplayBaseUrl(): string {
   if (typeof window === 'undefined') return '';
   try {
-    return (window.localStorage.getItem(CUSTOM_DISPLAY_BASE_KEY) || '').trim().replace(/\/+$/, '');
+    const val = (window.localStorage.getItem(CUSTOM_DISPLAY_BASE_KEY) || '').trim().replace(/\/+$/, '');
+    if (!val || isUnreachableQrBaseUrl(val)) {
+      if (val) window.localStorage.removeItem(CUSTOM_DISPLAY_BASE_KEY);
+      return '';
+    }
+    return val;
   } catch {
     return '';
   }
 }
 
 export function setCustomDisplayBaseUrl(rawUrl: string): string {
-  const cleaned = rawUrl.trim().replace(/\/+$/, '');
+  let cleaned = rawUrl.trim().replace(/\/+$/, '');
+  if (cleaned && !/^https?:\/\//i.test(cleaned)) {
+    cleaned = /^(\d{1,3}\.){3}\d{1,3}(:\d+)?$/i.test(cleaned) ? `http://${cleaned}` : `https://${cleaned}`;
+  }
+  if (isUnreachableQrBaseUrl(cleaned)) {
+    cleaned = '';
+  }
   if (typeof window === 'undefined') return cleaned;
   try {
     if (!cleaned) {
@@ -45,17 +103,29 @@ export function setCustomDisplayBaseUrl(rawUrl: string): string {
 
 /**
  * Returns a URL safe for scanning via QR or opening on external tablets/TVs/phones.
- * Never returns an internal `ais-dev-...` developer preview URL (which redirects to Google AI Studio and errors).
+ * - Never returns `localhost` / `127.0.0.1` or internal `ais-dev-...` (which redirects to AI Studio).
+ * - Uses `.firebaseapp.com` as default cloud URL (avoids `.web.app` ISP resets & matches Firebase authDomain).
+ * - When running on Windows `localhost`, automatically prefers a detected Shop Wi-Fi / USB LAN IP if available.
  */
-export function getShareableBaseUrl(overrideCustom?: string): string {
+export function getShareableBaseUrl(overrideCustom?: string, preferredLanOrigin?: string): string {
   const custom = (overrideCustom ?? getCustomDisplayBaseUrl()).trim().replace(/\/+$/, '');
-  if (custom && /^https?:\/\//i.test(custom)) {
+  if (custom && /^https?:\/\//i.test(custom) && !isUnreachableQrBaseUrl(custom)) {
     return custom;
   }
   if (typeof window !== 'undefined' && window.location?.origin) {
-    const { protocol, host, hostname, origin } = window.location;
+    const { hostname, origin } = window.location;
     if (hostname.startsWith('ais-dev-')) {
-      return `${protocol}//${host.replace(/^ais-dev-/, 'ais-pre-')}`;
+      return PERMANENT_HOSTING_URL;
+    }
+    if (hostname.startsWith('ais-pre-')) {
+      return origin.replace(/\/+$/, '');
+    }
+    if (isLocalLoopbackHost()) {
+      const cleanLan = (preferredLanOrigin || '').trim().replace(/\/+$/, '');
+      if (cleanLan && /^https?:\/\//i.test(cleanLan) && !isUnreachableQrBaseUrl(cleanLan)) {
+        return cleanLan;
+      }
+      return PERMANENT_HOSTING_URL;
     }
     return origin.replace(/\/+$/, '');
   }
@@ -77,7 +147,8 @@ export function supportsDocumentPip(): boolean {
 }
 
 export function buildDisplayPath(key: ShareScreenKey, branchId?: string): string {
-  const brParam = branchId ? `&branch=${encodeURIComponent(branchId)}` : '';
+  const cleanBranch = branchId && branchId !== 'all' ? branchId : '';
+  const brParam = cleanBranch ? `&branch=${encodeURIComponent(cleanBranch)}` : '';
   switch (key) {
     case 'customer':
       return '/?order=1';

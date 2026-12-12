@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useCafe } from '../context/CafeContext';
 import {
+  ALT_HOSTING_URL,
   PERMANENT_HOSTING_URL,
   type ShareScreenKey,
   buildDisplayPath,
@@ -29,10 +30,9 @@ import {
   getCustomDisplayBaseUrl,
   getShareableBaseUrl,
   isAiStudioDevHost,
-  isEmbeddedIframe,
+  isUnreachableQrBaseUrl,
   setCustomDisplayBaseUrl,
   shareKeyToDisplayParams,
-  supportsDocumentPip,
 } from '../utils/displayLinks';
 
 export function ShareQrModal({
@@ -47,10 +47,16 @@ export function ShareQrModal({
   const {
     lang,
     settings,
+    branches,
+    appSurface,
+    setAppSurface,
     effectiveBranchId,
+    detectedLanOrigins,
+    detectedLanEntries,
+    localBridgeSupported,
     enterDisplayScreen,
     launchDetachedWindow,
-    detachedScreen,
+    detachedScreens,
     closeDetachedWindow,
     showToast,
   } = useCafe();
@@ -61,7 +67,10 @@ export function ShareQrModal({
   const [showNetworkConfig, setShowNetworkConfig] = useState(false);
   const [launchingDetached, setLaunchingDetached] = useState(false);
   const [detachedFallbackNotice, setDetachedFallbackNotice] = useState(false);
-  const [lanUrls, setLanUrls] = useState<string[]>([]);
+  const [hostHealth, setHostHealth] = useState<{ firebaseapp: 'checking' | 'ok' | 'fail'; webapp: 'checking' | 'ok' | 'fail' }>({
+    firebaseapp: 'checking',
+    webapp: 'checking',
+  });
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -72,43 +81,40 @@ export function ShareQrModal({
     }
   }, [initialMode, open]);
 
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setHostHealth({ firebaseapp: 'checking', webapp: 'checking' });
+    const probe = async (baseUrl: string): Promise<'ok' | 'fail'> => {
+      try {
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), 5000);
+        await fetch(`${baseUrl}/manifest.webmanifest`, { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
+        window.clearTimeout(timer);
+        return 'ok';
+      } catch {
+        return 'fail';
+      }
+    };
+    void Promise.all([probe(PERMANENT_HOSTING_URL), probe(ALT_HOSTING_URL)]).then(([fb, wa]) => {
+      if (cancelled) return;
+      setHostHealth({ firebaseapp: fb, webapp: wa });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
   const isDevAiStudio = isAiStudioDevHost();
-  const isInIframe = isEmbeddedIframe();
   const isLocalHost =
     typeof window !== 'undefined' &&
     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
   const allowDirectSameOriginTab = canOpenSameOriginNewTab();
-  const hasPipSupport = supportsDocumentPip();
 
-  useEffect(() => {
-    if (!open || isDevAiStudio) return;
-    let active = true;
-    fetch('/api/network-info')
-      .then(async (res) => {
-        if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) return null;
-        return (await res.json()) as { ips?: string[]; port?: number };
-      })
-      .then((data) => {
-        if (!active || !data?.ips?.length) return;
-        const proto = typeof window !== 'undefined' ? window.location.protocol : 'http:';
-        const portSuffix =
-          typeof window !== 'undefined' && window.location.port
-            ? `:${window.location.port}`
-            : data.port && data.port !== 80 && data.port !== 443
-              ? `:${data.port}`
-              : '';
-        setLanUrls(data.ips.map((ip) => `${proto}//${ip}${portSuffix}`));
-      })
-      .catch(() => {
-        // optional local server helper
-      });
-    return () => {
-      active = false;
-    };
-  }, [isDevAiStudio, open]);
-
-  const shareBaseUrl = getShareableBaseUrl(customBaseInput);
-  const path = buildDisplayPath(shareMode, effectiveBranchId);
+  const qrBranchId =
+    effectiveBranchId && effectiveBranchId !== 'all' ? effectiveBranchId : branches[0]?.id || 'branch_vte';
+  const shareBaseUrl = getShareableBaseUrl(customBaseInput, detectedLanOrigins[0]);
+  const path = buildDisplayPath(shareMode, qrBranchId);
   const activeUrl = `${shareBaseUrl}${path}`;
   const activePermanentUrl = `${PERMANENT_HOSTING_URL}${path}`;
   const sameOriginUrl =
@@ -116,13 +122,9 @@ export function ShareQrModal({
 
   const isStationScreen =
     shareMode === 'cfd' || shareMode === 'kds_kitchen' || shareMode === 'kds_bar' || shareMode === 'tables_tv';
-
-  const currentDetachedMatches =
-    detachedScreen &&
-    ((shareMode === 'cfd' && detachedScreen.mode === 'customer') ||
-      (shareMode === 'tables_tv' && detachedScreen.mode === 'tables') ||
-      (shareMode === 'kds_kitchen' && detachedScreen.mode === 'kds' && detachedScreen.station === 'kitchen') ||
-      (shareMode === 'kds_bar' && detachedScreen.mode === 'kds' && detachedScreen.station === 'bar_dessert'));
+  const canLaunchDetached = shareMode !== 'staff';
+  const isDetachedOpen = (key: ShareScreenKey) => detachedScreens.some((s) => s.key === key);
+  const currentDetachedMatches = isDetachedOpen(shareMode);
 
   const modeDescription = (() => {
     switch (shareMode) {
@@ -161,17 +163,17 @@ export function ShareQrModal({
 
   useEffect(() => {
     if (!open || !canvasRef.current) return;
-    QRCode.toCanvas(
+    void QRCode.toCanvas(
       canvasRef.current,
       activeUrl,
       {
         width: 224,
-        margin: 2,
+        margin: 3,
         color: {
           dark: '#14532D',
           light: '#FFFFFF',
         },
-        errorCorrectionLevel: 'M',
+        errorCorrectionLevel: 'Q',
       },
       () => {},
     );
@@ -195,16 +197,20 @@ export function ShareQrModal({
   };
 
   const handleLaunchDetached = async () => {
-    if (!isStationScreen) return;
+    if (!canLaunchDetached) return;
     setLaunchingDetached(true);
     setDetachedFallbackNotice(false);
     try {
-      const ok = await launchDetachedWindow(shareMode, effectiveBranchId);
+      const ok = await launchDetachedWindow(shareMode, qrBranchId);
       if (ok) {
         showToast(
           lang === 'lo'
-            ? 'ເປີດໜ້າຕ່າງແຍກສຳເລັດ! ລາກໜ້າຕ່າງນີ້ໄປວາງໃສ່ຈໍ HDMI / USB ທີ 2/3/4 ແລະ ຂະຫຍາຍເຕັມຈໍໄດ້ເລີຍ.'
-            : 'Detached monitor window opened! Drag it onto your HDMI/USB secondary monitor and maximize.',
+            ? shareMode === 'customer'
+              ? 'ເປີດໜ້າຕ່າງສັ່ງອອນລາຍແລ້ວ! ສາມາດທົດລອງສັ່ງອາຫານ & ຈອງໂຕະໄດ້ເລີຍ.'
+              : 'ເປີດໜ້າຕ່າງແຍກສຳເລັດ! ລາກໄປວາງໃສ່ຈໍ HDMI / USB ທີ 2/3/4 ແລະ ກົດເຕັມຈໍໄດ້ເລີຍ.'
+            : shareMode === 'customer'
+              ? 'Customer ordering preview window opened!'
+              : 'Detached monitor window opened! Drag it onto your HDMI/USB secondary monitor and maximize.',
           'success',
         );
         onClose();
@@ -217,13 +223,53 @@ export function ShareQrModal({
   };
 
   const handleOpenFullscreenHere = () => {
-    if (!isStationScreen) return;
+    if (shareMode === 'customer') {
+      setAppSurface('online_store');
+      onClose();
+      return;
+    }
+    if (shareMode === 'staff') {
+      setAppSurface('staff');
+      if (appSurface === 'staff') {
+        showToast(lang === 'lo' ? 'ກຳລັງໃຊ້ງານຢູ່ໜ້າ Staff POS ແລ້ວ' : 'Already in Staff POS view', 'info');
+      }
+      onClose();
+      return;
+    }
     const { mode, station } = shareKeyToDisplayParams(shareMode);
-    enterDisplayScreen(mode, station, effectiveBranchId);
+    enterDisplayScreen(mode, station, qrBranchId);
     onClose();
   };
 
+  const handleTestLinkHere = async () => {
+    if (shareMode === 'staff') {
+      handleOpenFullscreenHere();
+      return;
+    }
+    setLaunchingDetached(true);
+    setDetachedFallbackNotice(false);
+    try {
+      const ok = await launchDetachedWindow(shareMode, qrBranchId);
+      if (ok) {
+        onClose();
+      } else {
+        handleOpenFullscreenHere();
+      }
+    } finally {
+      setLaunchingDetached(false);
+    }
+  };
+
   const handleSaveCustomBase = (val: string) => {
+    if (val.trim() && isUnreachableQrBaseUrl(val)) {
+      showToast(
+        lang === 'lo'
+          ? 'ບໍ່ສາມາດໃຊ້ localhost / ais-dev ເປັນ QR ໄຮ້ສາຍໄດ້ (ໂທລະສັບສະແກນບໍ່ເຫັນ). ກະລຸນາໃຊ້ .firebaseapp.com ຫຼື IP 192.168.x.x'
+          : 'Cannot use localhost or preview URLs for wireless QR scanning. Please use .firebaseapp.com or a 192.168.x.x LAN IP.',
+        'error',
+      );
+      return;
+    }
     const cleaned = setCustomDisplayBaseUrl(val);
     setCustomBaseInput(cleaned);
     showToast(
@@ -371,12 +417,15 @@ export function ShareQrModal({
               <button
                 type="button"
                 onClick={() => setShareMode('cfd')}
-                className={`p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
+                className={`relative p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
                   shareMode === 'cfd'
                     ? 'bg-[#14532D] text-white border-[#14532D] shadow-sm'
                     : 'bg-[#FAF7F2] border-[#E5DFD3] text-[#1A241E] hover:border-[#14532D]'
                 }`}
               >
+                {isDetachedOpen('cfd') && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-white" />
+                )}
                 <Monitor className="w-4 h-4" />
                 <span>{lang === 'lo' ? 'ຈໍ 2: ລູກຄ້າເບິ່ງບິນ' : 'Screen 2: Customer'}</span>
               </button>
@@ -384,12 +433,15 @@ export function ShareQrModal({
               <button
                 type="button"
                 onClick={() => setShareMode('kds_kitchen')}
-                className={`p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
+                className={`relative p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
                   shareMode === 'kds_kitchen'
                     ? 'bg-[#14532D] text-white border-[#14532D] shadow-sm'
                     : 'bg-[#FAF7F2] border-[#E5DFD3] text-[#1A241E] hover:border-[#14532D]'
                 }`}
               >
+                {isDetachedOpen('kds_kitchen') && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-white" />
+                )}
                 <ChefHat className="w-4 h-4" />
                 <span>{lang === 'lo' ? 'ຈໍ 3: ຄົວ (KDS)' : 'Screen 3: Kitchen'}</span>
               </button>
@@ -397,12 +449,15 @@ export function ShareQrModal({
               <button
                 type="button"
                 onClick={() => setShareMode('kds_bar')}
-                className={`p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
+                className={`relative p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
                   shareMode === 'kds_bar'
                     ? 'bg-[#14532D] text-white border-[#14532D] shadow-sm'
                     : 'bg-[#FAF7F2] border-[#E5DFD3] text-[#1A241E] hover:border-[#14532D]'
                 }`}
               >
+                {isDetachedOpen('kds_bar') && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-white" />
+                )}
                 <Coffee className="w-4 h-4" />
                 <span>{lang === 'lo' ? 'ຈໍ 4: ບາ & ຂອງຫວານ' : 'Screen 4: Bar & Dessert'}</span>
               </button>
@@ -410,73 +465,59 @@ export function ShareQrModal({
               <button
                 type="button"
                 onClick={() => setShareMode('tables_tv')}
-                className={`p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
+                className={`relative p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
                   shareMode === 'tables_tv'
                     ? 'bg-[#14532D] text-white border-[#14532D] shadow-sm'
                     : 'bg-[#FAF7F2] border-[#E5DFD3] text-[#1A241E] hover:border-[#14532D]'
                 }`}
               >
+                {isDetachedOpen('tables_tv') && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-white" />
+                )}
                 <Tv className="w-4 h-4" />
                 <span>{lang === 'lo' ? 'ຈໍ TV ໂຊໂຕະຫວ່າງ' : 'Live Tables TV'}</span>
               </button>
             </div>
           </div>
 
-          {/* Wired HDMI / USB & Instant Screen Launchers */}
-          {isStationScreen && (
-            <div className="p-4 rounded-2xl bg-gradient-to-br from-[#F0F9F3] to-[#E5F4EA] border border-[#BBDAC5] space-y-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 text-xs font-extrabold text-[#14532D]">
-                  <Cable className="w-4 h-4 shrink-0" />
-                  <span>
-                    {lang === 'lo'
-                      ? 'ຕໍ່ສາຍໜ້າຈໍ HDMI / USB / USB-C ໃນຄອມດຽວກັນ'
-                      : 'Wired HDMI / USB / USB-C Extended Monitor (Same PC)'}
-                  </span>
-                </div>
+          {/* Wired HDMI / USB & Instant Screen Launchers + Live Test */}
+          <div className="p-4 rounded-2xl bg-gradient-to-br from-[#F0F9F3] to-[#E5F4EA] border border-[#BBDAC5] space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-[#14532D]">
+                <Cable className="w-4 h-4 shrink-0" />
+                <span>
+                  {isStationScreen
+                    ? lang === 'lo'
+                      ? 'ເປີດໜ້າຕ່າງແຍກສຳລັບຈໍ HDMI / USB (Win + P → Extend) & ທົດລອງ'
+                      : 'Open Detached Monitor Window (HDMI / USB Extend) & Live Test'
+                    : lang === 'lo'
+                      ? 'ທົດລອງເປີດໜ້າຈໍນີ້ທັນທີ (ບໍ່ເດັ່ງໄປ Google AI Studio)'
+                      : 'Test This Screen Live Right Now'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
                 {currentDetachedMatches && (
                   <button
                     type="button"
-                    onClick={closeDetachedWindow}
+                    onClick={() => closeDetachedWindow(shareMode)}
                     className="px-2.5 py-1 rounded-lg bg-red-100 text-red-800 text-[11px] font-bold hover:bg-red-200 cursor-pointer"
                   >
-                    {lang === 'lo' ? 'ປິດໜ້າຕ່າງແຍກທີ່ກຳລັງເປີດ' : 'Close Detached Window'}
+                    {lang === 'lo' ? 'ປິດໜ້າຕ່າງແຍກນີ້' : 'Close This Window'}
+                  </button>
+                )}
+                {detachedScreens.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => closeDetachedWindow()}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-red-200 text-red-700 text-[11px] font-bold hover:bg-red-50 cursor-pointer"
+                  >
+                    {lang === 'lo' ? `ປິດທັງໝົດ (${detachedScreens.length})` : `Close All (${detachedScreens.length})`}
                   </button>
                 )}
               </div>
+            </div>
 
-              {(isInIframe || isDevAiStudio) && (
-                <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-[11px] text-amber-950 space-y-1.5 leading-relaxed">
-                  <div className="font-bold flex items-center gap-1.5 text-amber-900">
-                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-                    <span>
-                      {lang === 'lo'
-                        ? 'ໝາຍເຫດສຳຄັນ (ກຳລັງເປີດຢູ່ໃນໜ້າ Preview ຂອງ AI Studio):'
-                        : 'Important Note (Running Inside AI Studio Embedded Preview):'}
-                    </span>
-                  </div>
-                  {lang === 'lo' ? (
-                    <ul className="list-disc pl-4 space-y-1">
-                      <li>
-                        <strong>ຕໍ່ສາຍ HDMI (Win + P → Extend):</strong> Chrome/Edge ບລັອກບໍ່ໃຫ້ໜ້າ Preview ນີ້ເປີດໜ້າຕ່າງແຍກໄປຈໍທີ 2 ໂດຍກົງ. ໃຫ້<strong>ກົດ Publish ແອັບຢູ່ມຸມຂວາເທິງຂອງ AI Studio</strong> ຫຼື <strong>ຕິດຕັ້ງ/ເປີດເທິງ Windows</strong> ຜ່ານ <code>Start-Restaurant-and-SD-Coffee-TLD-Local.bat</code> ແລ້ວເປີດໜ້າຕ່າງທີ 2 ລາກໄປຈໍ HDMI ແລ້ວກົດ <code>F11</code>.
-                      </li>
-                      <li>
-                        <strong>ໄອແພດ / ໂທລະສັບສະແກນ QR:</strong> ລິ້ງ <code>ais-pre-...</code> ຈະເປີດຈາກ iPad/ມືຖືໄດ້ກໍຕໍ່ເມື່ອ<strong>ກົດ Publish ແອັບແລ້ວ</strong> ຫຼື Deploy ຂຶ້ນ <code>{PERMANENT_HOSTING_URL}</code> ຫຼື ໃຊ້ Wi-Fi IP ຂອງຄອມໃນຮ້ານ (ເຊັ່ນ <code>http://192.168.1.xx:4173</code>).
-                      </li>
-                    </ul>
-                  ) : (
-                    <ul className="list-disc pl-4 space-y-1">
-                      <li>
-                        <strong>Wired HDMI (Win + P → Extend):</strong> Embedded AI Studio preview blocks launching Monitor 2 windows directly. <strong>Publish the app</strong> (top-right in AI Studio) or run locally on Windows, then pop out or drag a new tab to Monitor 2 and press <code>F11</code>.
-                      </li>
-                      <li>
-                        <strong>Wireless iPad / Phone QR:</strong> External devices can scan and open this app once you <strong>Publish</strong> in AI Studio, deploy to Firebase Hosting, or run on your shop PC Wi-Fi LAN IP.
-                      </li>
-                    </ul>
-                  )}
-                </div>
-              )}
-
+            {canLaunchDetached ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -490,9 +531,13 @@ export function ShareQrModal({
                       ? lang === 'lo'
                         ? 'ກຳລັງເປີດໜ້າຕ່າງແຍກ...'
                         : 'Opening window...'
-                      : lang === 'lo'
-                        ? 'ເປີດໜ້າຕ່າງແຍກ → ຈໍ 2 (HDMI/USB)'
-                        : 'Pop Out Window → Monitor 2'}
+                      : shareMode === 'customer'
+                        ? lang === 'lo'
+                          ? 'ເປີດໜ້າຕ່າງແຍກ (ທົດລອງໜ້າສັ່ງອອນລາຍ)'
+                          : 'Pop Out Window (Test Online Store)'
+                        : lang === 'lo'
+                          ? 'ເປີດໜ້າຕ່າງແຍກ → ລາກໄປຈໍ HDMI 2'
+                          : 'Pop Out Window → Drag to Monitor 2'}
                   </span>
                 </button>
 
@@ -502,72 +547,73 @@ export function ShareQrModal({
                   className="py-2.5 px-3 rounded-xl border border-[#14532D] bg-white text-[#14532D] text-xs font-bold hover:bg-emerald-50 inline-flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Maximize2 className="w-4 h-4 shrink-0" />
-                  <span>{lang === 'lo' ? 'ສະແດງເທິງໜ້າຈໍນີ້ເລີຍ (Full Screen)' : 'Show Fullscreen on This Window'}</span>
+                  <span>
+                    {shareMode === 'customer'
+                      ? lang === 'lo'
+                        ? 'ເປີດທົດລອງເທິງໜ້າຈໍນີ້ເລີຍ'
+                        : 'Open Store View Here'
+                      : lang === 'lo'
+                        ? 'ສະແດງເທິງໜ້າຈໍນີ້ເລີຍ (Full Screen)'
+                        : 'Show Fullscreen on This Window'}
+                  </span>
                 </button>
               </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleOpenFullscreenHere}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#14532D] text-white text-xs font-bold hover:bg-[#166534] inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+              >
+                <Smartphone className="w-4 h-4 shrink-0" />
+                <span>{lang === 'lo' ? 'ເປີດທົດລອງໜ້າ Staff / POS ຕອນນີ້' : 'Switch to Staff / POS View Now'}</span>
+              </button>
+            )}
 
-              {allowDirectSameOriginTab ? (
-                <a
-                  href={sameOriginUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full py-2 px-3 rounded-xl border border-[#8BC39E] bg-white/80 text-[#14532D] text-xs font-bold hover:bg-white inline-flex items-center justify-center gap-1.5"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>
-                    {lang === 'lo'
-                      ? 'ເປີດເປັນ Tab ໃໝ່ → ລາກໄປຈໍ HDMI 2 ແລ້ວກົດ F11'
-                      : 'Open in New Tab → Drag to HDMI Monitor 2 & Press F11'}
-                  </span>
-                </a>
-              ) : (
-                <a
-                  href={activeUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full py-2 px-3 rounded-xl border border-[#8BC39E] bg-white/80 text-[#14532D] text-xs font-bold hover:bg-white inline-flex items-center justify-center gap-1.5"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>
-                    {lang === 'lo'
-                      ? 'ເປີດຜ່ານລິ້ງທີ່ Publish / Share ແລ້ວ (ນອກກອບ Preview)'
-                      : 'Open Published / Safe Shared URL'}
-                  </span>
-                </a>
-              )}
+            {allowDirectSameOriginTab && (
+              <a
+                href={sameOriginUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2 px-3 rounded-xl border border-[#8BC39E] bg-white/80 text-[#14532D] text-xs font-bold hover:bg-white inline-flex items-center justify-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>
+                  {lang === 'lo'
+                    ? 'ເປີດເປັນ Tab ໃໝ່ → ລາກໄປຈໍ HDMI 2 ແລ້ວກົດ F11'
+                    : 'Open in New Tab → Drag to HDMI Monitor 2 & Press F11'}
+                </span>
+              </a>
+            )}
 
-              {(detachedFallbackNotice || (!hasPipSupport && !isInIframe)) && (
-                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                  <div className="space-y-1 leading-relaxed">
-                    {lang === 'lo' ? (
-                      <>
-                        <div className="font-bold">
-                          {isInIframe
-                            ? 'ໜ້າ Preview ໃນ AI Studio ບລັອກການເປີດໜ້າຕ່າງແຍກ:'
-                            : 'Browser ນີ້ບໍ່ຮອງຮັບປຸ່ມແຍກໜ້າຕ່າງອັດຕະໂນມັດ:'}
-                        </div>
-                        <div>
-                          • ໃຫ້ເປີດ POS ເທິງ <strong>Chrome/Edge ໂດຍກົງ</strong> (ຫຼັງຈາກ Publish ຫຼື ຜ່ານ <code>Start-Restaurant-and-SD-Coffee-TLD-Local.bat</code>) ແລ້ວກົດປຸ່ມນີ້ ຫຼື ກົດ <strong>"ເປີດເປັນ Tab ໃໝ່"</strong> ແລ້ວລາກໄປຈໍ HDMI ທີ 2 ແລະ ກົດ <code>F11</code>.
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <div className="font-bold">
-                          {isInIframe
-                            ? 'AI Studio preview iframe blocked the detached window:'
-                            : 'This browser blocked automatic detached window popup:'}
-                        </div>
-                        <div>
-                          Open the POS in a standalone Chrome/Edge window (Published URL, Firebase Hosting, or Windows local launcher), then click <strong>Open in New Tab</strong> and drag it to Monitor 2 (<code>F11</code>).
-                        </div>
-                      </>
-                    )}
-                  </div>
+            <p className="text-[11px] text-[#285337] leading-relaxed">
+              {lang === 'lo'
+                ? '• ກົດ "ເປີດໜ້າຕ່າງແຍກ" ແລ້ວລາກໜ້າຕ່າງນັ້ນໄປວາງໃສ່ຈໍ HDMI ທີ 2/3/4 (Win + P → Extend) ແລະ ກົດ "ເຕັມຈໍ" ຢູ່ຫົວໜ້າຕ່າງນັ້ນໄດ້ເລີຍ — ໃຊ້ງານ ແລະ ທົດລອງໄດ້ທັນທີ.'
+                : '• Click "Pop Out Window", drag it onto your HDMI Monitor 2/3/4 (Win + P → Extend), and click Fullscreen on that window — works immediately for testing and live POS use.'}
+            </p>
+
+            {detachedFallbackNotice && (
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] text-amber-950 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-1 leading-relaxed">
+                  {lang === 'lo' ? (
+                    <>
+                      <div className="font-bold">Browser ປິດກັ້ນໜ້າຕ່າງ Popup ຊົ່ວຄາວ:</div>
+                      <div>
+                        • ກົດໄອຄອນ <strong>Popup blocked</strong> ຢູ່ແຖບດ້ານຂວາເທິງຂອງ Chrome/Edge ແລ້ວເລືອກ <strong>Always allow pop-ups</strong> ຈາກນັ້ນກົດປຸ່ມ <strong>"ເປີດໜ້າຕ່າງແຍກ"</strong> ອີກຄັ້ງ (ຫຼື ກົດ <strong>"ສະແດງເທິງໜ້າຈໍນີ້ເລີຍ"</strong>).
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="font-bold">Browser blocked the popup window:</div>
+                      <div>
+                        Click the <strong>Pop-up blocked</strong> icon in the top-right address bar, choose <strong>Always allow pop-ups</strong>, and click <strong>Pop Out Window</strong> again (or use <strong>Show Fullscreen on This Window</strong>).
+                      </div>
+                    </>
+                  )}
                 </div>
-              )}
-            </div>
-          )}
+              </div>
+            )}
+          </div>
 
           {/* Wireless QR Preview Card */}
           <div className="bg-gradient-to-b from-[#FAF7F2] to-white border border-[#E5DFD3] rounded-2xl p-4 flex flex-col items-center text-center">
@@ -579,6 +625,86 @@ export function ShareQrModal({
                   : 'Wireless Connection: Scan QR on Tablet / Phone / Smart TV'}
               </span>
             </div>
+
+            {/* 1-Click Wireless Source Selector right above the QR */}
+            <div className="flex flex-wrap items-center justify-center gap-1.5 mb-2">
+              <button
+                type="button"
+                onClick={() => handleSaveCustomBase(PERMANENT_HOSTING_URL)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 ${
+                  shareBaseUrl === PERMANENT_HOSTING_URL
+                    ? 'bg-[#14532D] text-white border-[#14532D]'
+                    : 'bg-white text-[#14532D] border-[#C7DFCE] hover:bg-emerald-50'
+                }`}
+              >
+                <Globe className="w-3 h-3" />
+                <span>
+                  {lang === 'lo'
+                    ? 'ອິນເຕີເນັດ (.firebaseapp.com — ແນະນຳ)'
+                    : 'Internet (.firebaseapp.com)'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveCustomBase(ALT_HOSTING_URL)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 ${
+                  shareBaseUrl === ALT_HOSTING_URL
+                    ? 'bg-[#14532D] text-white border-[#14532D]'
+                    : 'bg-white text-[#526056] border-[#E5DFD3] hover:bg-emerald-50'
+                }`}
+              >
+                <Globe className="w-3 h-3" />
+                <span>{lang === 'lo' ? 'ສຳຮອງ (.web.app)' : 'Backup (.web.app)'}</span>
+              </button>
+              {detectedLanOrigins[0] && (
+                <button
+                  type="button"
+                  onClick={() => handleSaveCustomBase(detectedLanOrigins[0])}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 ${
+                    shareBaseUrl === detectedLanOrigins[0]
+                      ? 'bg-[#14532D] text-white border-[#14532D]'
+                      : 'bg-white text-[#14532D] border-[#C7DFCE] hover:bg-emerald-50'
+                  }`}
+                >
+                  <Wifi className="w-3 h-3" />
+                  <span>{lang === 'lo' ? `Wi-Fi ຮ້ານ (${detectedLanOrigins[0].replace(/^https?:\/\//, '')})` : `Shop Wi-Fi (${detectedLanOrigins[0].replace(/^https?:\/\//, '')})`}</span>
+                </button>
+              )}
+            </div>
+
+            {hostHealth.firebaseapp !== 'checking' && (
+              <div className="mb-2 text-[10.5px] font-semibold">
+                {hostHealth.firebaseapp === 'ok' ? (
+                  <span className="text-emerald-700">
+                    ✓{' '}
+                    {lang === 'lo'
+                      ? '.firebaseapp.com ພ້ອມສະແກນແລ້ວ'
+                      : '.firebaseapp.com is reachable & ready to scan'}
+                    {hostHealth.webapp === 'fail'
+                      ? lang === 'lo'
+                        ? ' (.web.app ຖືກບລັອກໂດຍເຄືອຂ່າຍ — ລະບົບປ່ຽນມາໃຊ້ .firebaseapp.com ແລ້ວ)'
+                        : ' (.web.app blocked on this network — switched to .firebaseapp.com)'
+                      : ''}
+                  </span>
+                ) : hostHealth.webapp === 'ok' ? (
+                  <button
+                    type="button"
+                    onClick={() => handleSaveCustomBase(ALT_HOSTING_URL)}
+                    className="text-amber-700 underline cursor-pointer"
+                  >
+                    {lang === 'lo'
+                      ? '⚠️ .firebaseapp.com ຊ້າໃນເຄືອຂ່າຍນີ້ — ກົດເພື່ອສະຫຼັບໄປໃຊ້ .web.app'
+                      : '⚠️ Switch to .web.app for this network'}
+                  </button>
+                ) : (
+                  <span className="text-amber-700">
+                    {lang === 'lo'
+                      ? '⚠️ ກວດສອບເຄືອຂ່າຍອິນເຕີເນັດ ຫຼື ໃຊ້ Shop Wi-Fi IP ຈາກ Start-...-Local.bat'
+                      : '⚠️ Check internet or use Shop Wi-Fi IP via Start-...-Local.bat'}
+                  </span>
+                )}
+              </div>
+            )}
 
             <div className="bg-white p-3 rounded-2xl border border-[#DCE6DE] shadow-sm">
               <canvas ref={canvasRef} className="block w-[184px] h-[184px]" />
@@ -617,15 +743,27 @@ export function ShareQrModal({
                 <Download className="w-4 h-4" />
                 <span>{lang === 'lo' ? 'ດາວໂຫຼດຮູບ QR (.png)' : 'Download QR (.png)'}</span>
               </button>
-              <a
-                href={activeUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full py-2.5 px-3 rounded-xl border border-[#E5DFD3] bg-white text-[#1A241E] text-xs font-bold hover:bg-[#FAF7F2] inline-flex items-center justify-center gap-1.5"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>{lang === 'lo' ? 'ເປີດໜ້າຈໍນີ້ (Safe URL)' : 'Open Screen (Safe URL)'}</span>
-              </a>
+              {allowDirectSameOriginTab ? (
+                <a
+                  href={sameOriginUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-2.5 px-3 rounded-xl border border-[#E5DFD3] bg-white text-[#1A241E] text-xs font-bold hover:bg-[#FAF7F2] inline-flex items-center justify-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{lang === 'lo' ? 'ທົດລອງເປີດລິ້ງນີ້ (Tab ໃໝ່)' : 'Test Link (New Tab)'}</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled={launchingDetached}
+                  onClick={() => void handleTestLinkHere()}
+                  className="w-full py-2.5 px-3 rounded-xl border border-[#14532D] bg-white text-[#14532D] text-xs font-bold hover:bg-emerald-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{lang === 'lo' ? 'ກົດທົດລອງລິ້ງນີ້ເລີຍ (Test Live)' : 'Test Link Live Here'}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -637,15 +775,17 @@ export function ShareQrModal({
                 <span>
                   {isDevAiStudio
                     ? lang === 'lo'
-                      ? 'ກຳລັງຢູ່ໃນໜ້າ AI Studio Preview — ຖ້າ iPad/ມືຖືສະແກນຍັງບໍ່ເຂົ້າ, ໃຫ້ Publish ຫຼື ໃຊ້ລິ້ງ Hosting/LAN IP:'
-                      : 'AI Studio Preview mode — publish first, or switch QR Base URL to Hosting / Shop Wi-Fi LAN IP:'
+                      ? 'QR ແລະ ລິ້ງໃຊ້ເວັບຈິງ (.firebaseapp.com) ແລ້ວ (ຜ່ານທຸກເຄືອຂ່າຍ, ບໍ່ Error 404) — ຖ້າແກ້ໄຂລະບົບໃໝ່ ຢ່າລືມ Download ZIP ໄປ Install ລົງ Hosting'
+                      : 'QR & links now point to your live Web Hosting (.firebaseapp.com) instead of preview 404 URLs:'
                     : isLocalHost
                       ? lang === 'lo'
-                        ? 'ກຳລັງໃຊ້ Localhost — ສຳລັບ iPad/ມືຖື Wi-Fi ໃຫ້ເລືອກ/ໃສ່ IP Wi-Fi ຂອງຄອມ (ຫຼື ໃຊ້ລິ້ງຖາວອນ):'
-                        : 'Running on localhost — pick your PC Wi-Fi LAN IP for iPad/phone scanning or use permanent URL:'
+                        ? localBridgeSupported
+                          ? 'ກຳລັງໃຊ້ Local Server — QR ເລືອກ IP Wi-Fi / USB LAN ໃຫ້ອັດຕະໂນມັດ (ຈໍ 2/3/4 ເຊື່ອມຕໍ່ໂດຍບໍ່ຕ້ອງ Login Google):'
+                          : 'ກຳລັງໃຊ້ Localhost — ສຳລັບ iPad/ມືຖື Wi-Fi ໃຫ້ເລືອກ IP Wi-Fi/USB ຂອງຄອມ ຫຼື ລິ້ງຖາວອນ:'
+                        : 'Running on localhost — pick your PC Wi-Fi/USB LAN IP or permanent hosting URL:'
                       : lang === 'lo'
-                        ? 'ຕັ້ງຄ່າ Base URL ສຳລັບ QR / Wi-Fi ພາຍໃນຮ້ານ'
-                        : 'Configure Store Wi-Fi / Custom Base URL for QR'}
+                        ? 'ຕັ້ງຄ່າ Base URL ສຳລັບ QR / Wi-Fi / USB ພາຍໃນຮ້ານ'
+                        : 'Configure Store Wi-Fi / USB / Custom Base URL for QR'}
                 </span>
               </div>
               <button
@@ -663,23 +803,27 @@ export function ShareQrModal({
               </button>
             </div>
 
-            {lanUrls.length > 0 && (
+            {detectedLanOrigins.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 <span className="text-[10.5px] font-bold text-emerald-900">
-                  {lang === 'lo' ? 'IP Wi-Fi ຂອງເຄື່ອງນີ້:' : 'Detected PC Wi-Fi IP:'}
+                  {lang === 'lo' ? 'IP Wi-Fi / USB ຂອງຄອມນີ້:' : 'Detected PC Wi-Fi / USB IPs:'}
                 </span>
-                {lanUrls.map((ipUrl) => (
+                {(detectedLanEntries.length > 0
+                  ? detectedLanEntries
+                  : detectedLanOrigins.map((u) => ({ url: u, name: '', isUsb: false }))
+                ).map((entry) => (
                   <button
-                    key={ipUrl}
+                    key={entry.url}
                     type="button"
-                    onClick={() => handleSaveCustomBase(ipUrl)}
+                    onClick={() => handleSaveCustomBase(entry.url)}
                     className={`px-2 py-0.5 rounded border text-[10.5px] font-mono-num font-bold cursor-pointer ${
-                      customBaseInput === ipUrl
+                      shareBaseUrl === entry.url
                         ? 'bg-[#14532D] text-white border-[#14532D]'
                         : 'bg-white text-[#14532D] border-emerald-400 hover:bg-emerald-50'
                     }`}
                   >
-                    {ipUrl}
+                    {entry.isUsb ? '🔌 USB ' : '📶 '}
+                    {entry.url}
                   </button>
                 ))}
               </div>
@@ -692,7 +836,7 @@ export function ShareQrModal({
                     type="text"
                     value={customBaseInput}
                     onChange={(e) => setCustomBaseInput(e.target.value)}
-                    placeholder="https://restau-coffees-shop-tld.web.app or http://192.168.1.10:4173"
+                    placeholder="https://restau-coffees-shop-tld.firebaseapp.com or http://192.168.1.10:4173"
                     className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 text-[11px] font-mono-num"
                   />
                   <button
@@ -719,21 +863,15 @@ export function ShareQrModal({
                     onClick={() => handleSaveCustomBase(PERMANENT_HOSTING_URL)}
                     className="px-2 py-1 rounded bg-white border border-amber-300 text-[10.5px] font-semibold hover:bg-amber-100 cursor-pointer"
                   >
-                    {lang === 'lo' ? 'ໃຊ້ລິ້ງ Web Hosting ຖາວອນ (.web.app)' : 'Use Permanent Web Hosting'}
+                    {lang === 'lo' ? 'ໃຊ້ .firebaseapp.com (ແນະນຳ)' : 'Use .firebaseapp.com'}
                   </button>
-                  {typeof window !== 'undefined' && window.location.hostname.startsWith('ais-dev-') && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleSaveCustomBase(
-                          `${window.location.protocol}//${window.location.host.replace(/^ais-dev-/, 'ais-pre-')}`,
-                        )
-                      }
-                      className="px-2 py-1 rounded bg-white border border-amber-300 text-[10.5px] font-semibold hover:bg-amber-100 cursor-pointer"
-                    >
-                      {lang === 'lo' ? 'ໃຊ້ລິ້ງ Shared App (ais-pre)' : 'Use Shared App URL'}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleSaveCustomBase(ALT_HOSTING_URL)}
+                    className="px-2 py-1 rounded bg-white border border-amber-300 text-[10.5px] font-semibold hover:bg-amber-100 cursor-pointer"
+                  >
+                    {lang === 'lo' ? 'ໃຊ້ .web.app (ສຳຮອງ)' : 'Use .web.app'}
+                  </button>
                 </div>
               </div>
             )}
@@ -752,7 +890,7 @@ export function ShareQrModal({
                     ? 'ກັອບແລ້ວ'
                     : 'Copied'
                   : lang === 'lo'
-                    ? 'ກັອບລິ້ງຖາວອນ (.web.app)'
+                    ? 'ກັອບລິ້ງຖາວອນ (.firebaseapp.com)'
                     : 'Copy Live URL'}
               </button>
             </div>
@@ -760,17 +898,22 @@ export function ShareQrModal({
 
           <div className="p-3.5 rounded-xl bg-[#F4F9F5] border border-[#DCE8DF] text-[11px] text-[#33513E] space-y-1.5 leading-relaxed">
             <div className="font-bold text-[#14532D]">
-              {lang === 'lo' ? 'ວິທີເຊື່ອມຕໍ່ທັງແບບຕໍ່ສາຍ & ໄຮ້ສາຍ:' : 'How to Connect Wired & Wireless Displays:'}
+              {lang === 'lo' ? 'ວິທີເຊື່ອມຕໍ່ທັງ 3 ແບບ (HDMI · ສາຍ USB · ໄຮ້ສາຍ):' : 'How to Connect All 3 Modes (HDMI · USB · Wireless):'}
             </div>
             <p>
               {lang === 'lo'
-                ? '• ຕໍ່ສາຍ HDMI / USB ຈໍທີ 2/3/4 ໃນຄອມດຽວກັນ: ຕັ້ງ Windows ເປັນ Extend Displays ແລ້ວກົດ "ເປີດໜ້າຕ່າງແຍກລາກໄປຈໍ 2/3/4" (ຫຼື ເປີດແອັບອີກໜ້າຕ່າງແລ້ວກົດ "ສະແດງເທິງໜ້າຈໍນີ້ເລີຍ"). ພໍກົດໃສ່ບິນໃດໃນ POS ຈໍ 2 ຈະປ່ຽນຕາມທັນທີ.'
-                : '• Wired HDMI/USB Monitor 2/3/4 on same PC: Set Windows to Extend Displays, click "Pop Out Window" (or open a second app window & click Fullscreen). Clicking any bill in POS updates Screen 2 immediately.'}
+                ? '1. ສາຍ HDMI / USB-C ຕໍ່ຈໍທີ 2/3/4 ກັບຄອມ: ກົດ Win + P → Extend ແລ້ວກົດ "ເປີດໜ້າຕ່າງແຍກ" ລາກໄປວາງຈໍ 2/3/4. ກົດບິນໃດໃນ POS ຈໍ 2 ຈະປ່ຽນຕາມທັນທີ.'
+                : '1. HDMI / USB-C Monitor 2/3/4 on PC: Press Win + P → Extend, click "Pop Out Window" and drag onto Monitor 2/3/4.'}
             </p>
             <p>
               {lang === 'lo'
-                ? '• ແບບໄຮ້ສາຍ (iPad / ແທັບເລັດຄົວ / ບາ / Smart TV): ສະແກນ QR ຂ້າງເທິງ ຫຼື ກັອບລິ້ງໄປເປີດໃນອຸປະກອນນັ້ນ (ຮັບອໍເດີ & ສະຖານະສົດຜ່ານລະບົບອອນລາຍ).'
-                : '• Wireless (iPad / Kitchen & Bar Tablets / Smart TV): Scan the QR above or open the link on each device.'}
+                ? '2. ສາຍ USB ກັບ iPad / ແທັບເລັດ (USB Tethering ຫຼື ຈໍເສີມ USB): ເປີດແອັບຜ່ານ Start-Restaurant-and-SD-Coffee-TLD-Local.bat ເທິງຄອມ Windows, ຈາກນັ້ນເລືອກ IP 🔌 USB / 📶 Wi-Fi ຂ້າງເທິງແລ້ວສະແກນ QR — ຈໍ 2, ຈໍ 3 (ຄົວ), ຈໍ 4 (ບາ) ຈະໃຊ້ງານໄດ້ທັນທີໂດຍບໍ່ຕິດ Login Google!'
+                : '2. USB Cable to iPad / Android Tablet (USB Tethering or USB Display): Run Start-Restaurant-and-SD-Coffee-TLD-Local.bat on Windows, pick the PC USB/Wi-Fi IP above, and scan QR — Screen 2, 3, and 4 sync live with zero Google login errors!'}
+            </p>
+            <p>
+              {lang === 'lo'
+                ? '3. ໄຮ້ສາຍ (Wi-Fi / 4G/5G): ສະແກນ QR ລິ້ງຖາວອນ (.firebaseapp.com) ຂ້າງເທິງ (ສຳລັບຈໍຄົວ/ບາຜ່ານອິນເຕີເນັດ ໃຫ້ Login ດ້ວຍບັນຊີພະນັກງານ 1 ຄັ້ງ, ຫຼື ໃຊ້ IP Wi-Fi ຂອງຄອມຫຼັກພາຍໃນຮ້ານເພື່ອໃຊ້ທັນທີໂດຍບໍ່ຕ້ອງ Login).'
+                : '3. Wireless (Wi-Fi / Internet): Scan the .firebaseapp.com QR above (cloud Kitchen/Bar signs in once with Staff Google, or use Shop PC Wi-Fi IP for zero-login instant sync).'}
             </p>
           </div>
         </div>

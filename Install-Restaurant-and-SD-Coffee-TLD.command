@@ -3,7 +3,7 @@ set -e
 cd "$(dirname "$0")"
 
 PROJECT_ID="restau-coffees-shop-tld"
-APP_URL="https://restau-coffees-shop-tld.web.app"
+APP_URL="https://restau-coffees-shop-tld.firebaseapp.com"
 
 echo "============================================================"
 echo "  Restaurant and SD Coffee TLD - Auto Firebase Hosting & Desktop Icon"
@@ -57,7 +57,7 @@ cat > "$HOME/Desktop/Restaurant and SD Coffee TLD.webloc" << 'EOF'
 <plist version="1.0">
 <dict>
   <key>URL</key>
-  <string>https://restau-coffees-shop-tld.web.app</string>
+  <string>https://restau-coffees-shop-tld.firebaseapp.com</string>
 </dict>
 </plist>
 EOF
