@@ -12,6 +12,7 @@ import {
   Globe,
   LayoutDashboard,
   LogOut,
+  Monitor,
   RefreshCw,
   Settings,
   ShoppingBag,
@@ -126,6 +127,8 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
     setSoundMuteNewOrder,
     soundMuteReady,
     setSoundMuteReady,
+    openScreenModal,
+    detachedScreen,
     toast,
   } = useCafe();
 
@@ -241,7 +244,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
             <div className="flex items-start gap-2 lg:gap-2.5 min-w-0">
               <BrandLogo size="md" />
               <div className="min-w-0 flex-1">
-                <div className="text-[13.5px] sm:text-sm font-bold text-[#14532D] leading-snug break-words">
+                <div className="text-sm sm:text-[15px] font-bold text-[#14532D] leading-snug break-words">
                   {storeTitle}
                 </div>
                 <div className="flex items-center justify-between gap-1.5 mt-0.5 min-w-0">
@@ -372,7 +375,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
             {navCollapsed ? (
               <div className="flex items-center gap-1.5 min-w-0">
                 <BrandLogo size="sm" />
-                <span className="font-bold text-xs sm:text-sm text-[#14532D] whitespace-nowrap">
+                <span className="font-bold text-sm sm:text-[15px] text-[#14532D] whitespace-nowrap">
                   {storeTitle}
                 </span>
                 <button
@@ -386,31 +389,27 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                 </button>
               </div>
             ) : (
-              <div className="min-w-0 flex items-center gap-2 text-xs max-w-[240px] sm:max-w-none">
-                <span className="inline-flex w-7 h-7 rounded-lg items-center justify-center bg-gradient-to-br from-[#E6F4EB] to-[#D4ECD9] border border-[#B9DEC3] text-[#14532D] shrink-0">
-                  <CurrentHeaderIcon className="w-3.5 h-3.5" />
+              <div className="min-w-0 flex items-center gap-2 max-w-[260px] sm:max-w-none">
+                <span className="inline-flex w-8 h-8 rounded-lg items-center justify-center bg-gradient-to-br from-[#E6F4EB] to-[#D4ECD9] border border-[#B9DEC3] text-[#14532D] shrink-0">
+                  <CurrentHeaderIcon className="w-4 h-4" />
                 </span>
-                <span className="font-bold text-[#1A241E] truncate">
+                <span className="font-bold text-sm sm:text-[15px] text-[#14532D] truncate">
                   {currentNav ? (lang === 'lo' ? currentNav.lo : currentNav.en) : storeTitle}
                 </span>
-                <span className="text-[#526056]" aria-hidden="true">
-                  ·
-                </span>
-                <span className="text-xs text-[#526056] truncate">{currentBranchName}</span>
               </div>
             )}
           </div>
 
-          {/* Horizontally Scrollable Right Zone (Prevents overlap on phone/tablet and aligns cleanly to the right on desktop) */}
+          {/* Horizontally Scrollable Header Bar (Screen 2 right behind menu title, right-aligned controls at far right) */}
           <div
             ref={headerScrollRef}
             className="flex-1 min-w-0 overflow-x-auto no-scrollbar"
           >
-            <div className="flex items-center gap-1.5 w-max ml-auto py-1">
+            <div className="min-w-full w-max flex items-center gap-1.5 py-1">
               {navCollapsed && (
-                <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[#FAF7F2] border border-[#E5DFD3] text-xs shrink-0">
-                  <CurrentHeaderIcon className="w-3.5 h-3.5 text-[#14532D] shrink-0" />
-                  <span className="font-bold text-[#1A241E] whitespace-nowrap">
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FAF7F2] border border-[#E5DFD3] shrink-0">
+                  <CurrentHeaderIcon className="w-4 h-4 text-[#14532D] shrink-0" />
+                  <span className="font-bold text-sm sm:text-[15px] text-[#14532D] whitespace-nowrap">
                     {currentNav ? (lang === 'lo' ? currentNav.lo : currentNav.en) : storeTitle}
                   </span>
                 </div>
@@ -427,6 +426,29 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                   <span>{lang === 'lo' ? 'ເວັບຮ້ານ' : 'Webpage'}</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => openScreenModal('cfd')}
+                title={
+                  lang === 'lo'
+                    ? 'ຕໍ່ໜ້າຈໍລູກຄ້າເບິ່ງບິນ (ຈໍທີ 2 — ສາຍ HDMI/USB ຫຼື ໄຮ້ສາຍ)'
+                    : 'Customer-Facing Bill Display (Screen 2)'
+                }
+                className={`h-8 sm:h-9 px-2.5 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                  detachedScreen?.mode === 'customer'
+                    ? 'border-[#14532D] bg-[#EAF7EE] text-[#14532D] ring-1 ring-[#14532D]/30'
+                    : 'border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] hover:bg-[#EAF7EE]'
+                }`}
+              >
+                <Monitor className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'lo' ? 'ຈໍລູກຄ້າ (ຈໍ 2)' : 'Customer Screen'}</span>
+                {detachedScreen?.mode === 'customer' && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
+                )}
+              </button>
+
+              <div className="ml-auto flex items-center gap-1.5 shrink-0">
 
               {offlineQueue.length > 0 && isOnline && (
                 <button
@@ -530,6 +552,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                 >
                   EN
                 </button>
+              </div>
               </div>
             </div>
           </div>

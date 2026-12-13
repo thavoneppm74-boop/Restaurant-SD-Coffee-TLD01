@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useCafe } from '../context/CafeContext';
 import {
+  AI_STUDIO_PUBLISHED_URL,
   ALT_HOSTING_URL,
   PERMANENT_HOSTING_URL,
   type ShareScreenKey,
@@ -113,10 +114,13 @@ export function ShareQrModal({
 
   const qrBranchId =
     effectiveBranchId && effectiveBranchId !== 'all' ? effectiveBranchId : branches[0]?.id || 'branch_vte';
+  const isAiStudioLive =
+    isDevAiStudio ||
+    (typeof window !== 'undefined' && window.location.hostname.startsWith('ais-pre-'));
   const shareBaseUrl = getShareableBaseUrl(customBaseInput, detectedLanOrigins[0]);
   const path = buildDisplayPath(shareMode, qrBranchId);
   const activeUrl = `${shareBaseUrl}${path}`;
-  const activePermanentUrl = `${PERMANENT_HOSTING_URL}${path}`;
+  const activePermanentUrl = `${isAiStudioLive ? AI_STUDIO_PUBLISHED_URL : PERMANENT_HOSTING_URL}${path}`;
   const sameOriginUrl =
     typeof window !== 'undefined' && window.location?.origin ? `${window.location.origin}${path}` : activeUrl;
 
@@ -630,6 +634,22 @@ export function ShareQrModal({
             <div className="flex flex-wrap items-center justify-center gap-1.5 mb-2">
               <button
                 type="button"
+                onClick={() => handleSaveCustomBase(AI_STUDIO_PUBLISHED_URL)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 ${
+                  shareBaseUrl === AI_STUDIO_PUBLISHED_URL
+                    ? 'bg-[#14532D] text-white border-[#14532D]'
+                    : 'bg-white text-[#14532D] border-[#C7DFCE] hover:bg-emerald-50'
+                }`}
+              >
+                <Globe className="w-3 h-3" />
+                <span>
+                  {lang === 'lo'
+                    ? 'AI Studio Publish (ອັບເດດໂດຍບໍ່ຕ້ອງໂຫຼດໄຟລ໌)'
+                    : 'AI Studio Live (Auto-updates on Publish)'}
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => handleSaveCustomBase(PERMANENT_HOSTING_URL)}
                 className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 ${
                   shareBaseUrl === PERMANENT_HOSTING_URL
@@ -640,8 +660,8 @@ export function ShareQrModal({
                 <Globe className="w-3 h-3" />
                 <span>
                   {lang === 'lo'
-                    ? 'ອິນເຕີເນັດ (.firebaseapp.com — ແນະນຳ)'
-                    : 'Internet (.firebaseapp.com)'}
+                    ? 'Firebase (.firebaseapp.com)'
+                    : 'Firebase (.firebaseapp.com)'}
                 </span>
               </button>
               <button
@@ -775,8 +795,8 @@ export function ShareQrModal({
                 <span>
                   {isDevAiStudio
                     ? lang === 'lo'
-                      ? 'QR ແລະ ລິ້ງໃຊ້ເວັບຈິງ (.firebaseapp.com) ແລ້ວ (ຜ່ານທຸກເຄືອຂ່າຍ, ບໍ່ Error 404) — ຖ້າແກ້ໄຂລະບົບໃໝ່ ຢ່າລືມ Download ZIP ໄປ Install ລົງ Hosting'
-                      : 'QR & links now point to your live Web Hosting (.firebaseapp.com) instead of preview 404 URLs:'
+                      ? 'QR ແລະ ລິ້ງຊີ້ໄປທີ່ AI Studio Cloud (ais-pre-...) ແລ້ວ — ກົດ Publish ໃນ AI Studio ຄັ້ງດຽວ ເຄື່ອງອື່ນກໍເຫັນເວີຊັນໃໝ່ທັນທີ ໂດຍບໍ່ຕ້ອງ Download ໄຟລ໌!'
+                      : 'QR & links now point to your AI Studio Published URL (ais-pre-...) — click Publish in AI Studio once and all devices see updates immediately without downloading files!'
                     : isLocalHost
                       ? lang === 'lo'
                         ? localBridgeSupported
@@ -889,9 +909,13 @@ export function ShareQrModal({
                   ? lang === 'lo'
                     ? 'ກັອບແລ້ວ'
                     : 'Copied'
-                  : lang === 'lo'
-                    ? 'ກັອບລິ້ງຖາວອນ (.firebaseapp.com)'
-                    : 'Copy Live URL'}
+                  : isAiStudioLive
+                    ? lang === 'lo'
+                      ? 'ກັອບລິ້ງ Cloud (AI Studio)'
+                      : 'Copy Cloud Link'
+                    : lang === 'lo'
+                      ? 'ກັອບລິ້ງຖາວອນ (.firebaseapp.com)'
+                      : 'Copy Live URL'}
               </button>
             </div>
           </div>

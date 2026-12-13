@@ -2,6 +2,8 @@ import type { DisplayScreenMode, DisplayStationParam } from '../types/cafe';
 
 export type ShareScreenKey = 'customer' | 'staff' | 'cfd' | 'kds_kitchen' | 'kds_bar' | 'tables_tv';
 
+export const AI_STUDIO_PUBLISHED_URL =
+  'https://ais-pre-t64ymhg6s4ypp2nk6xfuvu-1023301330923.asia-southeast1.run.app';
 export const PERMANENT_HOSTING_URL = 'https://restau-coffees-shop-tld.firebaseapp.com';
 export const ALT_HOSTING_URL = 'https://restau-coffees-shop-tld.web.app';
 const CUSTOM_DISPLAY_BASE_KEY = 'tld_custom_display_base_url_v2';
@@ -52,11 +54,6 @@ export function isUnreachableQrBaseUrl(rawUrl: string): boolean {
   const val = rawUrl.trim().toLowerCase();
   if (!val) return false;
   if (val.includes('ais-dev-')) return true;
-  if (val.includes('ais-pre-')) {
-    const runningOnSamePre =
-      typeof window !== 'undefined' && window.location.hostname.toLowerCase().startsWith('ais-pre-');
-    if (!runningOnSamePre) return true;
-  }
   try {
     const parsed = new URL(/^https?:\/\//i.test(val) ? val : `http://${val}`);
     const host = parsed.hostname.toLowerCase();
@@ -115,7 +112,7 @@ export function getShareableBaseUrl(overrideCustom?: string, preferredLanOrigin?
   if (typeof window !== 'undefined' && window.location?.origin) {
     const { hostname, origin } = window.location;
     if (hostname.startsWith('ais-dev-')) {
-      return PERMANENT_HOSTING_URL;
+      return AI_STUDIO_PUBLISHED_URL;
     }
     if (hostname.startsWith('ais-pre-')) {
       return origin.replace(/\/+$/, '');

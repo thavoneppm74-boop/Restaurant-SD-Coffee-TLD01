@@ -173,8 +173,6 @@ export function PosView() {
     setAppSurface,
     setPrintModal,
     publishCustomerDisplay,
-    openScreenModal,
-    detachedScreen,
     posRequestedTableId,
     setPosRequestedTableId,
     confirm,
@@ -2372,23 +2370,6 @@ export function PosView() {
                   </span>
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => openScreenModal('cfd')}
-                title={lang === 'lo' ? 'ຕໍ່ໜ້າຈໍລູກຄ້າເບິ່ງບິນ (ຈໍທີ 2 — ສາຍ HDMI/USB ຫຼື ໄຮ້ສາຍ)' : 'Customer-Facing Bill Display (Screen 2)'}
-                className={`h-8 xl:h-9 px-2.5 xl:px-3 rounded-xl border text-[11px] xl:text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-                  detachedScreen?.mode === 'customer'
-                    ? 'border-[#14532D] bg-[#EAF7EE] text-[#14532D] ring-1 ring-[#14532D]/30'
-                    : 'border-[#C7DFCE] bg-[#F4F9F5] text-[#14532D] hover:bg-[#EAF7EE]'
-                }`}
-              >
-                <Monitor className="w-3.5 h-3.5" />
-                <span>{lang === 'lo' ? 'ຈໍລູກຄ້າ (ຈໍ 2)' : 'Customer Screen'}</span>
-                {detachedScreen?.mode === 'customer' && (
-                  <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
-                )}
-              </button>
 
               <button
                 type="button"
