@@ -265,7 +265,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <nav className="flex-1 overflow-y-auto px-3 py-3 lg:p-3 lg:pt-4 space-y-1.5">
+          <nav className="flex-1 min-h-0 overflow-y-auto no-scrollbar overscroll-y-contain px-3 py-3 lg:p-3 lg:pt-4 space-y-1.5">
             {visibleNav.map((item) => {
               const active = activeView === item.key;
               const badgeCount = getNavBadgeCount(item.key);

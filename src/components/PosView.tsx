@@ -3496,7 +3496,7 @@ export function PosView() {
                 {lang === 'lo' ? 'ບໍ່ພົບລາຍການບິນໃນຊ່ວງເວລາ ຫຼື ເງື່ອນໄຂທີ່ເລືອກ.' : 'No bills found for the selected period or filter.'}
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start max-h-[62vh] overflow-y-auto pr-0.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start max-h-[62vh] overflow-y-auto no-scrollbar pr-0.5">
                 {historyAnalytics.visibleOrders.map((ord) => {
                   const activeLines = ord.items.filter((i) => !i.voided);
                   const isCreditOrd =
@@ -3552,7 +3552,7 @@ export function PosView() {
                         </div>
                       </div>
 
-                      <div className="bg-white/90 border border-[#E5DFD3] rounded-lg p-2 space-y-1 text-[11px] max-h-24 overflow-y-auto">
+                      <div className="bg-white/90 border border-[#E5DFD3] rounded-lg p-2 space-y-1 text-[11px] max-h-24 overflow-y-auto no-scrollbar">
                         {activeLines.map((it) => (
                           <div key={it.lineId} className="flex justify-between gap-2">
                             <span className="truncate">
@@ -4400,7 +4400,7 @@ export function PosView() {
           )}
 
           {/* Line Items (hugs exact item count and expands smoothly as items increase) */}
-          <div className="max-h-[40vh] md:max-h-[300px] overflow-y-auto divide-y divide-[#E5DFD3]">
+          <div className="max-h-[40vh] md:max-h-[300px] overflow-y-auto no-scrollbar divide-y divide-[#E5DFD3]">
             {!activeOrder || activeOrder.items.length === 0 ? (
               <div className="py-4 text-center text-xs text-[#526056]">
                 {lang === 'lo' ? 'ຍັງບໍ່ມີລາຍການອາຫານໃນບິນ' : 'No items in current ticket'}
