@@ -321,8 +321,8 @@ export function SettingsView() {
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center gap-1 surface-card rounded-xl p-1 overflow-x-auto max-w-full">
+    <div className="w-full space-y-5">
+      <div className="w-full grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 surface-card rounded-xl p-1.5">
         {(
           [
             { id: 'general', lo: 'ທົ່ວໄປ · ສະກຸນເງິນ · ເຄື່ອງພິມ', en: 'Business, Currency & Printer', icon: Sliders },
@@ -339,12 +339,12 @@ export function SettingsView() {
               key={tItem.id}
               type="button"
               onClick={() => setTab(tItem.id as typeof tab)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer transition-all whitespace-nowrap shrink-0 ${
-                tab === tItem.id ? 'btn-primary-grad text-white shadow-sm' : 'text-[#526056]'
+              className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg text-xs font-semibold cursor-pointer transition-all text-center ${
+                tab === tItem.id ? 'btn-primary-grad text-white shadow-sm' : 'text-[#526056] hover:bg-[#FAF7F2]'
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
-              {lang === 'lo' ? tItem.lo : tItem.en}
+              <span className="truncate">{lang === 'lo' ? tItem.lo : tItem.en}</span>
             </button>
           );
         })}
@@ -352,7 +352,7 @@ export function SettingsView() {
 
       {/* General & Currency & Printer */}
       {tab === 'general' && (
-        <form onSubmit={handleSaveGeneral} className="surface-card rounded-xl p-6 max-w-2xl space-y-4">
+        <form onSubmit={handleSaveGeneral} className="surface-card rounded-xl p-5 lg:p-6 w-full space-y-4">
           {!canEditStaff && (
             <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800">
               {lang === 'lo'
@@ -361,7 +361,7 @@ export function SettingsView() {
             </div>
           )}
           <fieldset disabled={!canEditStaff} className="space-y-4 disabled:opacity-80">
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-[#526056] mb-1">
                 {lang === 'lo' ? 'ຊື່ທຸລະກິດ (ອັງກິດ)' : 'Business Name (EN)'}
@@ -400,7 +400,7 @@ export function SettingsView() {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-semibold text-[#526056] mb-1">
                 {lang === 'lo' ? 'ສະກຸນເງິນຫຼັກ' : 'Base Currency'}
@@ -437,7 +437,7 @@ export function SettingsView() {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-semibold text-[#526056] mb-1">
                 {lang === 'lo' ? 'ອາກອນ VAT (%)' : 'Tax / VAT (%)'}
@@ -678,7 +678,7 @@ export function SettingsView() {
                 </p>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold cursor-pointer">
                 <span>{lang === 'lo' ? 'ສຽງແຈ້ງເມື່ອມີອໍເດີໃໝ່ເຂົ້າ' : 'New Order / Kitchen Alert Sound'}</span>
                 <input
@@ -778,7 +778,7 @@ export function SettingsView() {
 
       {/* Loyalty & Membership Rules Tab */}
       {tab === 'loyalty' && (
-        <form onSubmit={handleSaveLoyalty} className="surface-card rounded-2xl p-6 max-w-3xl space-y-5">
+        <form onSubmit={handleSaveLoyalty} className="surface-card rounded-2xl p-5 lg:p-6 w-full space-y-5">
           <fieldset disabled={!canEditStaff} className="space-y-5 disabled:opacity-80">
           <div className="flex items-start gap-3 border-b border-[#E5DFD3] pb-4">
             <div className="w-10 h-10 rounded-xl surface-amber border border-amber-200 flex items-center justify-center text-amber-800 shrink-0">
@@ -796,7 +796,7 @@ export function SettingsView() {
             </div>
           </div>
 
-          <div className="grid grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <label className="block text-xs font-semibold text-[#526056] mb-1">
                 {lang === 'lo' ? 'ຍອດຊື້ຕໍ່ 1 ຄະແນນ (ກີບ)' : 'LAK per 1 Earned Point'}
@@ -854,7 +854,7 @@ export function SettingsView() {
             <div className="text-xs font-bold text-[#1A241E]">
               {lang === 'lo' ? 'ເກນຄະແນນສະສົມ & ສ່ວນຫຼຸດຕາມລະດັບ' : 'Tier Thresholds & Member Discounts'}
             </div>
-            <div className="grid grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {(['bronze', 'silver', 'gold', 'vip'] as MemberTier[]).map((tierKey) => {
                 const rule = loyaltyCfg.tiers[tierKey];
                 return (
@@ -922,6 +922,18 @@ export function SettingsView() {
       {/* Branches Tab */}
       {tab === 'branches' && (
         <div className="space-y-4">
+          <div className="surface-mint rounded-xl p-4 text-xs space-y-1">
+            <div className="font-bold text-[#14532D]">
+              {lang === 'lo'
+                ? 'ຫຼັກການແຍກສາຂາ B1 / B2 / B3 (ເຄົາເຕີໃຜລາວ — ເຈົ້າຂອງເຫັນທັງໝົດ)'
+                : 'Branch Isolation Guide (B1 / B2 / B3 Counters vs Owner)'}
+            </div>
+            <p className="text-[#526056] leading-relaxed">
+              {lang === 'lo'
+                ? 'ສາຂາ B1 (ຕຶກຫຼັກ), B2 (ຫຼັງທີ 2), B3 (ຫຼັງທີ 3) ແມ່ນແຍກຂໍ້ມູນຂາດຈາກກັນ: ພະນັກງານ B1 ຈະບໍ່ເຫັນຍອດຂອງ B2/B3. ໃຫ້ສ້າງບັນຊີ Google ແຍກສຳລັບເຄື່ອງເຄົາເຕີແຕ່ລະຈຸດ ແລະ ຜູກສາຂາໃຫ້ກົງກັບຈຸດນັ້ນ; ມີພຽງບັນຊີເຈົ້າຂອງຮ້ານ (Owner) ເທົ່ານັ້ນທີ່ເບິ່ງລວມທຸກສາຂາ ຫຼື ເລືອກເບິ່ງແຕ່ລະສາຂາໄດ້.'
+                : 'Each branch (B1, B2, B3) is isolated: staff assigned to B1 cannot see B2 or B3. Assign a separate Google staff login to each counter branch; only the Owner account can view all branches combined or filter individually.'}
+            </p>
+          </div>
           {canEditStaff && (
             <div className="flex justify-end">
               <button
@@ -945,7 +957,7 @@ export function SettingsView() {
               </button>
             </div>
           )}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {branches.map((b) => (
               <div key={b.id} className="surface-card rounded-xl p-5 flex justify-between gap-4">
                 <div className="space-y-1">
@@ -977,8 +989,8 @@ export function SettingsView() {
           <div className="flex flex-wrap justify-between items-center gap-3">
             <p className="text-xs text-[#526056]">
               {lang === 'lo'
-                ? 'ແຍກສິດລະດັບ Firebase Project ຕໍ່ທຸລະກິດ ແລະ ສິດລະດັບສາຂາພາຍໃນທຸລະກິດ. ສາມາດດັດແກ້ ຫຼື ລົບຜູ້ໃຊ້ເກົ່າເພື່ອປ່ຽນຜູ້ໃໝ່ໄດ້.'
-                : 'Each business runs in its own Firebase Project; edit or remove existing staff accounts and invitations to replace staff.'}
+                ? 'ເພື່ອປິດບໍ່ໃຫ້ເຄົາເຕີ B1, B2, B3 ເຫັນກັນ: ໃຫ້ເລືອກ "ສາຂາທີ່ຮັບຜິດຊອບ" ເປັນສາຂາດຽວ (B1 ຫຼື B2 ຫຼື B3). ມີແຕ່ຕຳແໜ່ງ ເຈົ້າຂອງຮ້ານ (Owner) ເທົ່ານັ້ນທີ່ເຫັນທຸກຈຸດລວມກັນ.'
+                : 'To isolate B1, B2, and B3 counters, assign each staff account to a single branch. Only the Owner role sees all branches combined.'}
             </p>
             {canEditStaff && (
               <button
@@ -1066,7 +1078,11 @@ export function SettingsView() {
                             onChange={(e) => void updateUserProfileAdmin(u.uid, { branchId: e.target.value })}
                             className="h-8 px-2 rounded border border-[#E5DFD3] bg-white text-xs disabled:opacity-60"
                           >
-                            <option value="all">{lang === 'lo' ? 'ທຸກສາຂາ' : 'All Branches'}</option>
+                            {isOwner && (
+                              <option value="all">
+                                {lang === 'lo' ? 'ທຸກສາຂາ (ກວດລວມ)' : 'All Branches (Combined)'}
+                              </option>
+                            )}
                             {branches.map((b) => (
                               <option key={b.id} value={b.id}>
                                 {lang === 'lo' ? b.nameLo : b.name}
@@ -1217,7 +1233,7 @@ export function SettingsView() {
 
       {/* Backup & Restore */}
       {tab === 'backup' && (
-        <div className="surface-card rounded-xl p-6 max-w-xl space-y-4">
+        <div className="surface-card rounded-xl p-5 lg:p-6 w-full space-y-4">
           <div className="flex items-start gap-3">
             <Shield className="w-5 h-5 text-[#14532D] shrink-0 mt-0.5" />
             <div>
@@ -1255,27 +1271,29 @@ export function SettingsView() {
 
       {/* Audit Log */}
       {tab === 'audit' && (
-        <div className="bg-white border border-[#E5DFD3] rounded-xl overflow-hidden">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="bg-[#FAF7F2] border-b border-[#E5DFD3] text-xs text-[#526056]">
-                <th className="text-left px-4 py-3 font-semibold">{lang === 'lo' ? 'ເວລາ' : 'Time'}</th>
-                <th className="text-left px-4 py-3 font-semibold">{lang === 'lo' ? 'ຜູ້ປະຕິບັດ' : 'Actor'}</th>
-                <th className="text-left px-4 py-3 font-semibold">{lang === 'lo' ? 'ການກະທຳ' : 'Action'}</th>
-                <th className="text-left px-4 py-3 font-semibold">{lang === 'lo' ? 'ລາຍລະອຽດ' : 'Details'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {auditLogs.map((log) => (
-                <tr key={log.id} className="border-b border-[#E5DFD3] last:border-0 text-xs">
-                  <td className="px-4 py-2.5 font-mono-num text-[#526056]">{new Date(log.createdAtMs).toLocaleString()}</td>
-                  <td className="px-4 py-2.5 font-mono-num">{log.actorEmail}</td>
-                  <td className="px-4 py-2.5 font-mono-num font-bold text-[#14532D]">{log.action}</td>
-                  <td className="px-4 py-2.5 text-[#526056]">{log.details}</td>
+        <div className="w-full bg-white border border-[#E5DFD3] rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="bg-[#FAF7F2] border-b border-[#E5DFD3] text-xs text-[#526056]">
+                  <th className="text-left px-4 py-3 font-semibold">{lang === 'lo' ? 'ເວລາ' : 'Time'}</th>
+                  <th className="text-left px-4 py-3 font-semibold">{lang === 'lo' ? 'ຜູ້ປະຕິບັດ' : 'Actor'}</th>
+                  <th className="text-left px-4 py-3 font-semibold">{lang === 'lo' ? 'ການກະທຳ' : 'Action'}</th>
+                  <th className="text-left px-4 py-3 font-semibold">{lang === 'lo' ? 'ລາຍລະອຽດ' : 'Details'}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {auditLogs.map((log) => (
+                  <tr key={log.id} className="border-b border-[#E5DFD3] last:border-0 text-xs">
+                    <td className="px-4 py-2.5 font-mono-num text-[#526056] whitespace-nowrap">{new Date(log.createdAtMs).toLocaleString()}</td>
+                    <td className="px-4 py-2.5 font-mono-num whitespace-nowrap">{log.actorEmail}</td>
+                    <td className="px-4 py-2.5 font-mono-num font-bold text-[#14532D] whitespace-nowrap">{log.action}</td>
+                    <td className="px-4 py-2.5 text-[#526056]">{log.details}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -1513,7 +1531,11 @@ export function SettingsView() {
                 onChange={(e) => setInvBranchId(e.target.value)}
                 className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm bg-white disabled:opacity-60"
               >
-                <option value="all">{lang === 'lo' ? 'ທຸກສາຂາ' : 'All Branches'}</option>
+                {isOwner && (
+                  <option value="all">
+                    {lang === 'lo' ? 'ທຸກສາຂາ (ເຫັນຮ່ວມກັນ)' : 'All Branches (Combined)'}
+                  </option>
+                )}
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {lang === 'lo' ? b.nameLo : b.name}
@@ -1706,7 +1728,11 @@ export function SettingsView() {
                     onChange={(e) => setEditUserBranchId(e.target.value)}
                     className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm bg-white disabled:opacity-60"
                   >
-                    <option value="all">{lang === 'lo' ? 'ທຸກສາຂາ' : 'All Branches'}</option>
+                    {isOwner && (
+                      <option value="all">
+                        {lang === 'lo' ? 'ທຸກສາຂາ (ເຫັນຮ່ວມກັນ)' : 'All Branches (Combined)'}
+                      </option>
+                    )}
                     {branches.map((b) => (
                       <option key={b.id} value={b.id}>
                         {lang === 'lo' ? b.nameLo : b.name}

@@ -754,13 +754,13 @@ service cloud.firestore {
       allow get: if isValidId(branchId);
       allow list: if true;
       allow create: if isValidId(branchId) && isOwner() && isValidBranch(incoming());
-      allow update: if isValidId(branchId) && (isOwner() || (hasPerm('settings', 'edit') && isValidBranch(incoming())));
+      allow update: if isValidId(branchId) && (isOwner() || (hasPerm('settings', 'edit') && canAccessBranch(branchId) && isValidBranch(incoming())));
       allow delete: if isValidId(branchId) && isOwner();
     }
 
     match /users/{userId} {
-      allow get: if isValidId(userId) && isVerified() && (request.auth.uid == userId || isOwner() || hasPerm('settings', 'view'));
-      allow list: if isOwner() || hasPerm('settings', 'view');
+      allow get: if isValidId(userId) && isVerified() && (request.auth.uid == userId || isOwner() || (hasPerm('settings', 'view') && canAccessBranch(existing().branchId)));
+      allow list: if isOwner() || (hasPerm('settings', 'view') && canAccessBranch(existing().branchId));
       allow create: if isValidId(userId) && isVerified() && isValidUser(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -789,6 +789,10 @@ service cloud.firestore {
             hasPerm('settings', 'edit')
             && existing().role != 'owner'
             && incoming().role != 'owner'
+            && existing().branchId != 'all'
+            && incoming().branchId != 'all'
+            && canAccessBranch(existing().branchId)
+            && canAccessBranch(incoming().branchId)
             && existing().email.lower() != 'msstoulidarestaucoffeeshop@gmail.com'
           ) ||
           (
@@ -801,20 +805,20 @@ service cloud.firestore {
         && existing().email.lower() != 'msstoulidarestaucoffeeshop@gmail.com'
         && (
           isOwner() ||
-          ((hasPerm('settings', 'edit') || hasPerm('settings', 'delete')) && existing().role != 'owner')
+          ((hasPerm('settings', 'edit') || hasPerm('settings', 'delete')) && existing().role != 'owner' && canAccessBranch(existing().branchId))
         );
     }
 
     match /staffInvites/{inviteId} {
-      allow get: if isValidId(inviteId) && isVerified() && (isOwner() || hasPerm('settings', 'view') || ('email' in request.auth.token && request.auth.token.email is string && inviteId == emailKey(request.auth.token.email)));
-      allow list: if isOwner() || hasPerm('settings', 'view');
-      allow create: if isValidId(inviteId) && (isOwner() || hasPerm('settings', 'edit')) && isValidStaffInvite(incoming())
+      allow get: if isValidId(inviteId) && isVerified() && (isOwner() || (hasPerm('settings', 'view') && canAccessBranch(existing().branchId)) || ('email' in request.auth.token && request.auth.token.email is string && inviteId == emailKey(request.auth.token.email)));
+      allow list: if isOwner() || (hasPerm('settings', 'view') && canAccessBranch(existing().branchId));
+      allow create: if isValidId(inviteId) && (isOwner() || (hasPerm('settings', 'edit') && incoming().branchId != 'all' && canAccessBranch(incoming().branchId))) && isValidStaffInvite(incoming())
         && inviteId == emailKey(incoming().email)
         && (isOwner() || incoming().role != 'owner')
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(inviteId) && (isOwner() || hasPerm('settings', 'edit')) && isValidStaffInvite(incoming())
+      allow update: if isValidId(inviteId) && (isOwner() || (hasPerm('settings', 'edit') && existing().branchId != 'all' && incoming().branchId != 'all' && canAccessBranch(existing().branchId) && canAccessBranch(incoming().branchId))) && isValidStaffInvite(incoming())
         && (isOwner() || (existing().role != 'owner' && incoming().role != 'owner'))
         && incoming().email == existing().email
         && incoming().createdByUid == existing().createdByUid
@@ -822,7 +826,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(inviteId) && (
         isOwner() ||
-        ((hasPerm('settings', 'edit') || hasPerm('settings', 'delete')) && existing().role != 'owner')
+        ((hasPerm('settings', 'edit') || hasPerm('settings', 'delete')) && existing().role != 'owner' && canAccessBranch(existing().branchId))
       );
     }
 
@@ -1289,8 +1293,8 @@ service cloud.firestore {
     }
 
     match /auditLogs/{logId} {
-      allow get: if isValidId(logId) && (isOwner() || hasPerm('settings', 'view'));
-      allow list: if isOwner() || hasPerm('settings', 'view');
+      allow get: if isValidId(logId) && (isOwner() || (hasPerm('settings', 'view') && canAccessBranch(existing().branchId)));
+      allow list: if isOwner() || (hasPerm('settings', 'view') && canAccessBranch(existing().branchId));
       allow create: if isValidId(logId) && isActiveStaff()
         && isValidAuditLog(incoming())
         && incoming().actorUid == request.auth.uid

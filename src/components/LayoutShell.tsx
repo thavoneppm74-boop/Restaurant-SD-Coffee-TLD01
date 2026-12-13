@@ -439,6 +439,33 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                 </button>
               )}
 
+              {(isOwner || userProfile?.branchId === 'all') && branches.length > 0 && (
+                <select
+                  value={selectedBranchId}
+                  onChange={(e) => setSelectedBranchId(e.target.value)}
+                  className="h-8 sm:h-9 px-2.5 rounded-xl border border-[#DFD8CA] bg-gradient-to-b from-white to-[#F7F4EC] text-xs font-semibold text-[#1A241E] focus:outline-none focus:border-[#14532D] cursor-pointer shrink-0"
+                >
+                  <option value="all">{lang === 'lo' ? 'ທຸກສາຂາ' : 'All Branches'}</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {lang === 'lo' ? b.nameLo : b.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {/* Currency Dropdown in front of Bell */}
+              <select
+                value={displayCurrency}
+                onChange={(e) => setDisplayCurrency(e.target.value as CurrencyCode)}
+                aria-label={lang === 'lo' ? 'ສະກຸນເງິນສະແດງຜົນ' : 'Display Currency'}
+                className="h-8 sm:h-9 px-2 rounded-xl border border-[#DFD8CA] bg-gradient-to-b from-white to-[#F7F4EC] text-xs font-bold text-[#14532D] focus:outline-none focus:border-[#14532D] cursor-pointer shrink-0"
+              >
+                <option value="LAK">{lang === 'lo' ? 'ລາວ (LAK ₭)' : 'LAK (₭)'}</option>
+                <option value="THB">{lang === 'lo' ? 'ໄທ (THB ฿)' : 'THB (฿)'}</option>
+                <option value="USD">{lang === 'lo' ? 'ບາດ/ໂດລາ ($)' : 'USD ($)'}</option>
+              </select>
+
               <button
                 type="button"
                 onClick={() => setSoundMuteNewOrder(!soundMuteNewOrder)}
@@ -482,33 +509,6 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                 {soundMuteReady ? <VolumeX className="w-3.5 h-3.5 shrink-0" /> : <Volume2 className="w-3.5 h-3.5 shrink-0" />}
                 <span className="hidden xl:inline">{lang === 'lo' ? 'ພ້ອມເສີບ' : 'Ready'}</span>
               </button>
-
-              {(isOwner || userProfile?.branchId === 'all') && branches.length > 0 && (
-                <select
-                  value={selectedBranchId}
-                  onChange={(e) => setSelectedBranchId(e.target.value)}
-                  className="h-8 sm:h-9 px-2.5 rounded-xl border border-[#DFD8CA] bg-gradient-to-b from-white to-[#F7F4EC] text-xs font-semibold text-[#1A241E] focus:outline-none focus:border-[#14532D] cursor-pointer shrink-0"
-                >
-                  <option value="all">{lang === 'lo' ? 'ທຸກສາຂາ' : 'All Branches'}</option>
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {lang === 'lo' ? b.nameLo : b.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              {/* Currency Dropdown in front of Language Switcher */}
-              <select
-                value={displayCurrency}
-                onChange={(e) => setDisplayCurrency(e.target.value as CurrencyCode)}
-                aria-label={lang === 'lo' ? 'ສະກຸນເງິນສະແດງຜົນ' : 'Display Currency'}
-                className="h-8 sm:h-9 px-2 rounded-xl border border-[#DFD8CA] bg-gradient-to-b from-white to-[#F7F4EC] text-xs font-bold text-[#14532D] focus:outline-none focus:border-[#14532D] cursor-pointer shrink-0"
-              >
-                <option value="LAK">{lang === 'lo' ? 'ລາວ (LAK ₭)' : 'LAK (₭)'}</option>
-                <option value="THB">{lang === 'lo' ? 'ໄທ (THB ฿)' : 'THB (฿)'}</option>
-                <option value="USD">{lang === 'lo' ? 'ບາດ/ໂດລາ ($)' : 'USD ($)'}</option>
-              </select>
 
               {/* Side-by-side Language Buttons (ລາວ | EN) */}
               <div className="inline-flex items-center h-8 sm:h-9 p-0.5 rounded-xl border border-[#DFD8CA] bg-gradient-to-b from-white to-[#F7F4EC] shrink-0">

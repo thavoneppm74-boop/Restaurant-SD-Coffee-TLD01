@@ -2063,30 +2063,45 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     subBranchCol<Customer>('customers', setCustomers, can('pos', 'view') || can('online_orders', 'view') || can('members', 'view'), 300);
 
     if (isOwner || can('settings', 'view')) {
+      const usersQuery =
+        branchConstraint.length > 0
+          ? query(collection(db, 'users'), ...branchConstraint)
+          : collection(db, 'users');
+      const invitesQuery =
+        branchConstraint.length > 0
+          ? query(collection(db, 'staffInvites'), ...branchConstraint)
+          : collection(db, 'staffInvites');
+      const auditQuery =
+        branchConstraint.length > 0
+          ? query(collection(db, 'auditLogs'), ...branchConstraint, limit(150))
+          : query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(150));
+
       unsubs.push(
         onSnapshot(
-          collection(db, 'users'),
+          usersQuery,
           (snap) => setUsers(snap.docs.map((d) => ({ uid: d.id, ...(d.data() as Omit<UserProfile, 'uid'>) }))),
           (err) => quotaSafeErrorHandler(err, OperationType.LIST, 'users'),
         ),
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'staffInvites'),
+          invitesQuery,
           (snap) => setStaffInvites(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StaffInvite, 'id'>) }))),
           (err) => quotaSafeErrorHandler(err, OperationType.LIST, 'staffInvites'),
         ),
       );
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(150)),
+          auditQuery,
           (snap) =>
             setAuditLogs(
-              snap.docs.map((d) => ({
-                id: d.id,
-                ...(d.data() as Omit<AuditLog, 'id' | 'createdAtMs'>),
-                createdAtMs: tsToMs(d.data().createdAt),
-              })),
+              snap.docs
+                .map((d) => ({
+                  id: d.id,
+                  ...(d.data() as Omit<AuditLog, 'id' | 'createdAtMs'>),
+                  createdAtMs: tsToMs(d.data().createdAt),
+                }))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs),
             ),
           (err) => quotaSafeErrorHandler(err, OperationType.LIST, 'auditLogs'),
         ),
@@ -2756,6 +2771,23 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
           }
         } else {
           await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
+          // Auto-create a default Cash Drawer account for newly created branches so POS payments work right away
+          const defaultAccId = sanitizeDocId(`acc_cash_${branch.id}`).slice(0, 64);
+          const accRef = doc(db, 'accounts', defaultAccId);
+          const accSnap = await getDoc(accRef);
+          if (!accSnap.exists()) {
+            await setDoc(accRef, {
+              branchId: branch.id,
+              name: `Cash Drawer (${code})`.slice(0, 100),
+              nameLo: `ຕູ້ເງິນສົດ (${code})`.slice(0, 100),
+              type: 'cash_drawer',
+              currency: settings.baseCurrency,
+              initialBalance: 0,
+              balance: 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
         await logAudit(branch.id, 'SAVE_BRANCH', 'branches', branch.id, `${name} (${code})`);
         showToast(lang === 'lo' ? 'ບັນທຶກຂໍ້ມູນສາຂາສຳເລັດ' : 'Branch saved', 'success');
@@ -2763,7 +2795,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(err, OperationType.WRITE, `branches/${branch.id}`);
       }
     },
-    [lang, logAudit, showToast],
+    [lang, logAudit, settings.baseCurrency, showToast],
   );
 
   const saveStaffInvite = useCallback(
@@ -2771,7 +2803,14 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       if (!auth.currentUser) return;
       const cleanEmail = invite.email.trim().toLowerCase();
       const key = emailToInviteKey(cleanEmail);
-      const effectiveBranch = invite.role === 'owner' ? 'all' : invite.branchId;
+      const fallbackSingleBranch =
+        (userBranchId && userBranchId !== 'all' ? userBranchId : branches[0]?.id) || 'branch_vte';
+      const effectiveBranch =
+        invite.role === 'owner'
+          ? 'all'
+          : !isOwner && invite.branchId === 'all'
+            ? fallbackSingleBranch
+            : invite.branchId || fallbackSingleBranch;
       const effectivePermissions =
         invite.role === 'owner' ? ROLE_DEFAULT_PERMISSIONS.owner : invite.permissions;
       try {
@@ -2808,7 +2847,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(err, OperationType.WRITE, `staffInvites/${key}`);
       }
     },
-    [lang, logAudit, showToast],
+    [branches, isOwner, lang, logAudit, showToast, userBranchId],
   );
 
   const deleteStaffInvite = useCallback(
@@ -2826,6 +2865,10 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
 
   const updateUserProfileAdmin = useCallback(
     async (uid: string, patch: Partial<UserProfile>) => {
+      const safeNonOwnerBranch =
+        patch.branchId === 'all' && !isOwner
+          ? (userBranchId && userBranchId !== 'all' ? userBranchId : branches[0]?.id || 'branch_vte')
+          : patch.branchId;
       const normalizedPatch: Partial<UserProfile> =
         patch.role === 'owner'
           ? {
@@ -2833,7 +2876,9 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
               branchId: 'all',
               permissions: ROLE_DEFAULT_PERMISSIONS.owner,
             }
-          : patch;
+          : safeNonOwnerBranch !== undefined
+            ? { ...patch, branchId: safeNonOwnerBranch }
+            : patch;
       try {
         await updateDoc(doc(db, 'users', uid), {
           ...stripUndefined(normalizedPatch),
@@ -2845,7 +2890,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
       }
     },
-    [lang, logAudit, showToast],
+    [branches, isOwner, lang, logAudit, showToast, userBranchId],
   );
 
   const deleteUserProfileAdmin = useCallback(
@@ -4139,10 +4184,14 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       let effectiveOrderId = order.id;
       let resolvedBranchId = sanitizeBranchDocId(order.branchId) || sanitizeBranchDocId(branches[0]?.id) || 'branch_vte';
       let resolvedCreatedByUid = auth.currentUser.uid;
+      let wasAlreadyCompletedOrCancelled = false;
       try {
         const ref = doc(db, 'orders', order.id);
         const snap = await getDocServerFirst(ref);
         const existingData = snap.exists() ? snap.data() : null;
+        wasAlreadyCompletedOrCancelled = Boolean(
+          existingData && (existingData.status === 'completed' || existingData.status === 'cancelled'),
+        );
         opStep = existingData ? 'update' : 'create';
 
         const validExistingCreatedBy =
@@ -4329,7 +4378,18 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
           (!linkedRes || linkedRes.status === 'pending' || linkedRes.status === 'confirmed'),
       );
 
-      if (order.tableId && tblObj && !options?.keepTableStatus && !keepReservedHold) {
+      const tableBelongsToAnotherOrder = Boolean(
+        tblObj?.currentOrderId &&
+          tblObj.currentOrderId !== order.id &&
+          tblObj.currentOrderId !== effectiveOrderId,
+      );
+      const skipAlreadyReleasedTable = Boolean(
+        tblObj &&
+          (order.status === 'completed' || order.status === 'cancelled') &&
+          (wasAlreadyCompletedOrCancelled || tblObj.status === 'available' || tableBelongsToAnotherOrder),
+      );
+
+      if (order.tableId && tblObj && !options?.keepTableStatus && !keepReservedHold && !skipAlreadyReleasedTable) {
         const tableStatus: DiningTable['status'] =
           order.status === 'completed'
             ? 'cleaning'
@@ -4957,11 +5017,20 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       const changeAmount =
         isCash && cleanTendered > cleanAmount ? Math.max(0, cleanTendered - cleanAmount) : 0;
 
+      const wasAlreadyCheckedOut = order.status === 'completed' || order.paymentStatus === 'credit';
       const payId = makeId('pay');
       const nextPaid = verified ? Math.min(cleanOrderNet, cleanOrderPaid + appliedPayment) : cleanOrderPaid;
       const nextDue = Math.max(0, cleanOrderNet - nextPaid);
       const nextPayStatus: Order['paymentStatus'] =
-        nextDue <= 0.01 ? 'paid' : verified ? (nextPaid > 0 ? 'partial' : 'unpaid') : 'pending_verification';
+        nextDue <= 0.01
+          ? 'paid'
+          : order.paymentStatus === 'credit'
+            ? 'credit'
+            : verified
+              ? nextPaid > 0
+                ? 'partial'
+                : 'unpaid'
+              : 'pending_verification';
       const willComplete = nextPayStatus === 'paid' && order.status !== 'completed';
       const nextOrderStatus: Order['status'] = willComplete ? 'completed' : order.status;
 
@@ -5030,6 +5099,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         // Save parent order status + release table FIRST (with replacement-ID auto-recovery if an old locked order ID blocks update)
         const persistedMainOrder = await createOrUpdatePosOrder(resolvedUpdatedOrder, {
           allowReplacementOnPermissionDenied: true,
+          keepTableStatus: wasAlreadyCheckedOut,
         });
         const effectiveMainOrderId = persistedMainOrder.id;
 
@@ -5101,6 +5171,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             };
             const settledSp = await createOrUpdatePosOrder(settledSpDraft, {
               allowReplacementOnPermissionDenied: true,
+              keepTableStatus: sp.status === 'completed' || sp.paymentStatus === 'credit',
             });
             completedSponsored.push(settledSp);
 
@@ -5738,9 +5809,12 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       const nextItems = order.items.map((it) =>
         it.lineId === lineId ? { ...it, voided: true, voidReason: reason } : it,
       );
+      const promoDisc = order.promoDiscountAmount || 0;
+      const manualDisc = Math.max(0, (order.discountAmount || 0) - promoDisc);
       const fin = computeOrderFinancials({
         items: nextItems,
-        discountAmount: order.discountAmount,
+        promoDiscountAmount: promoDisc,
+        manualDiscountAmount: manualDisc,
         serviceChargeRate: settings.serviceChargeRate,
         taxRate: settings.taxRate,
         paidAmount: order.paidAmount,
@@ -5748,7 +5822,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         baseCurrency: settings.baseCurrency,
         rates: order.exchangeRatesSnapshot,
       });
-      const updated: Order = { ...order, items: nextItems, ...fin };
+      const updated: Order = { ...order, items: nextItems, promoDiscountAmount: promoDisc, ...fin };
       await createOrUpdatePosOrder(updated);
       await logAudit(order.branchId, 'VOID_ITEM', 'orders', order.id, `Line ${lineId} voided: ${reason}`);
       return updated;
@@ -6279,9 +6353,12 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       const stayingItems = sourceOrder.items.filter((i) => !lineIdsToSplit.includes(i.lineId));
       if (movingItems.length === 0 || stayingItems.length === 0) return;
 
+      const stayPromoDisc = sourceOrder.promoDiscountAmount || 0;
+      const stayManualDisc = Math.max(0, (sourceOrder.discountAmount || 0) - stayPromoDisc);
       const finStay = computeOrderFinancials({
         items: stayingItems,
-        discountAmount: sourceOrder.discountAmount,
+        promoDiscountAmount: stayPromoDisc,
+        manualDiscountAmount: stayManualDisc,
         serviceChargeRate: settings.serviceChargeRate,
         taxRate: settings.taxRate,
         paidAmount: sourceOrder.paidAmount,
@@ -6291,7 +6368,8 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       });
       const finMove = computeOrderFinancials({
         items: movingItems,
-        discountAmount: 0,
+        promoDiscountAmount: 0,
+        manualDiscountAmount: 0,
         serviceChargeRate: settings.serviceChargeRate,
         taxRate: settings.taxRate,
         paidAmount: 0,
@@ -6379,9 +6457,14 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     async (primaryOrder: Order, secondaryOrder: Order) => {
       if (primaryOrder.id === secondaryOrder.id) return;
       const mergedItems = [...primaryOrder.items, ...secondaryOrder.items];
+      const mergedPromoDisc = (primaryOrder.promoDiscountAmount || 0) + (secondaryOrder.promoDiscountAmount || 0);
+      const mergedManualDisc =
+        Math.max(0, (primaryOrder.discountAmount || 0) - (primaryOrder.promoDiscountAmount || 0)) +
+        Math.max(0, (secondaryOrder.discountAmount || 0) - (secondaryOrder.promoDiscountAmount || 0));
       const fin = computeOrderFinancials({
         items: mergedItems,
-        discountAmount: primaryOrder.discountAmount + secondaryOrder.discountAmount,
+        promoDiscountAmount: mergedPromoDisc,
+        manualDiscountAmount: mergedManualDisc,
         serviceChargeRate: settings.serviceChargeRate,
         taxRate: settings.taxRate,
         paidAmount: primaryOrder.paidAmount + secondaryOrder.paidAmount,
@@ -6389,7 +6472,12 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         baseCurrency: settings.baseCurrency,
         rates: primaryOrder.exchangeRatesSnapshot,
       });
-      await createOrUpdatePosOrder({ ...primaryOrder, items: mergedItems, ...fin });
+      await createOrUpdatePosOrder({
+        ...primaryOrder,
+        items: mergedItems,
+        promoDiscountAmount: mergedPromoDisc,
+        ...fin,
+      });
       await ensureOrderDocValid(secondaryOrder, false);
       await updateDoc(doc(db, 'orders', secondaryOrder.id), {
         status: 'cancelled',
@@ -6617,7 +6705,8 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       const orderCurrency = res.preOrderCurrency || settings.baseCurrency;
       const fin = computeOrderFinancials({
         items: preItems,
-        discountAmount: 0,
+        promoDiscountAmount: 0,
+        manualDiscountAmount: 0,
         serviceChargeRate: settings.serviceChargeRate,
         taxRate: settings.taxRate,
         paidAmount: 0,
@@ -6743,7 +6832,8 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         const scheduledForMs = parseReservationDateTimeMs(res.date, res.time) || Date.now();
         const fin = computeOrderFinancials({
           items: preItems,
-          discountAmount: 0,
+          promoDiscountAmount: 0,
+          manualDiscountAmount: 0,
           serviceChargeRate: settings.serviceChargeRate,
           taxRate: settings.taxRate,
           paidAmount: 0,

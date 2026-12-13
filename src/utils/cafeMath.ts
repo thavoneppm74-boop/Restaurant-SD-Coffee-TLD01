@@ -61,7 +61,9 @@ export function formatDateTime(ms: number | undefined, lang: LanguageCode): stri
 
 export function computeOrderFinancials(params: {
   items: OrderLineItem[];
-  discountAmount: number;
+  discountAmount?: number;
+  promoDiscountAmount?: number;
+  manualDiscountAmount?: number;
   serviceChargeRate: number;
   taxRate: number;
   paidAmount: number;
@@ -75,20 +77,40 @@ export function computeOrderFinancials(params: {
     0,
   );
   const subtotal = convertCurrency(subtotalBase, params.baseCurrency, params.currency, params.rates);
-  const safeDiscount = Math.min(Math.max(0, params.discountAmount), subtotal);
-  const afterDiscount = Math.max(0, subtotal - safeDiscount);
+  const safePromo = Math.min(Math.max(0, params.promoDiscountAmount || 0), subtotal);
+  const afterPromo = Math.max(0, subtotal - safePromo);
   const serviceChargeAmount =
     params.currency === 'LAK'
-      ? Math.round((afterDiscount * params.serviceChargeRate) / 100)
-      : Math.round(((afterDiscount * params.serviceChargeRate) / 100) * 100) / 100;
-  const taxable = afterDiscount + serviceChargeAmount;
+      ? Math.round((afterPromo * params.serviceChargeRate) / 100)
+      : Math.round(((afterPromo * params.serviceChargeRate) / 100) * 100) / 100;
+  const taxable = afterPromo + serviceChargeAmount;
   const taxAmount =
     params.currency === 'LAK'
       ? Math.round((taxable * params.taxRate) / 100)
       : Math.round(((taxable * params.taxRate) / 100) * 100) / 100;
-  const netTotal = Math.max(0, taxable + taxAmount);
+  const totalBeforeManualDiscount = Math.max(0, taxable + taxAmount);
+  const rawManual =
+    params.manualDiscountAmount !== undefined
+      ? params.manualDiscountAmount
+      : Math.max(0, (params.discountAmount || 0) - safePromo);
+  const safeManual = Math.min(Math.max(0, rawManual), totalBeforeManualDiscount);
+  const safeDiscount =
+    params.currency === 'LAK'
+      ? Math.round(safePromo + safeManual)
+      : Math.round((safePromo + safeManual) * 100) / 100;
+  const netTotal = Math.max(
+    0,
+    params.currency === 'LAK'
+      ? Math.round(totalBeforeManualDiscount - safeManual)
+      : Math.round((totalBeforeManualDiscount - safeManual) * 100) / 100,
+  );
   const safePaid = Math.max(0, params.paidAmount);
-  const dueAmount = Math.max(0, netTotal - safePaid);
+  const dueAmount = Math.max(
+    0,
+    params.currency === 'LAK'
+      ? Math.round(netTotal - safePaid)
+      : Math.round((netTotal - safePaid) * 100) / 100,
+  );
   const cogsCost = activeItems.reduce((sum, item) => sum + item.qty * (item.cogsPerUnit || 0), 0);
 
   return {

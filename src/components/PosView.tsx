@@ -268,6 +268,9 @@ export function PosView() {
   const [inlineRegPhone, setInlineRegPhone] = useState('');
   const customerNameBoxRef = useRef<HTMLDivElement | null>(null);
   const billPanelRef = useRef<HTMLDivElement | null>(null);
+  const activeOrderRef = useRef<Order | null>(null);
+  const discountSaveTimerRef = useRef<number | null>(null);
+  const pendingDiscountValRef = useRef<{ orderId: string; valStr: string } | null>(null);
   const [redeemPointsInput, setRedeemPointsInput] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [kdsBlockedAlert, setKdsBlockedAlert] = useState<{ title: string; details: string[] } | null>(null);
@@ -414,6 +417,22 @@ export function PosView() {
     if (!activeOrderId) return null;
     return orders.find((o) => o.id === activeOrderId) || null;
   }, [activeOrderId, orders]);
+  activeOrderRef.current = activeOrder;
+
+  useEffect(() => {
+    if (!activeOrder) return;
+    if (pendingDiscountValRef.current?.orderId === activeOrder.id) return;
+    const savedManual = Math.max(0, (activeOrder.discountAmount || 0) - (activeOrder.promoDiscountAmount || 0));
+    setDiscountInput(String(savedManual));
+  }, [activeOrder?.id, activeOrder?.discountAmount, activeOrder?.promoDiscountAmount]);
+
+  useEffect(() => {
+    return () => {
+      if (discountSaveTimerRef.current !== null) {
+        window.clearTimeout(discountSaveTimerRef.current);
+      }
+    };
+  }, []);
 
   const paidDisplayHoldRef = useRef<number>(0);
   const paidDisplayTimerRef = useRef<number | null>(null);
@@ -430,8 +449,7 @@ export function PosView() {
         window.clearTimeout(paidDisplayTimerRef.current);
         paidDisplayTimerRef.current = null;
       }
-      const totalDiscount =
-        (Number(displaySourceOrder.discountAmount) || 0) + (Number(displaySourceOrder.promoDiscountAmount) || 0);
+      const totalDiscount = Number(displaySourceOrder.discountAmount) || 0;
       const isPaidPreview =
         !activeOrder && displaySourceOrder.paymentStatus === 'paid' && displaySourceOrder.status === 'completed';
       const displayStatus = activeOrder && showPayModal ? 'paying' : isPaidPreview ? 'paid' : 'active';
@@ -900,9 +918,10 @@ export function PosView() {
       (tbl?.currentOrderId ? branchOrders.find((o) => o.id === tbl.currentOrderId) : undefined) ||
       branchOrders.find((o) => o.tableId === posRequestedTableId);
     if (existingOrd) {
+      const manualDisc = Math.max(0, (existingOrd.discountAmount || 0) - (existingOrd.promoDiscountAmount || 0));
       setActiveOrderId(existingOrd.id);
       setOrderCurrency(existingOrd.currency);
-      setDiscountInput(String(existingOrd.discountAmount));
+      setDiscountInput(String(manualDisc));
       setDraftCustomerId(existingOrd.customerId || '');
       setDraftCustomerName(existingOrd.customerName || tbl?.reservation?.guestName || '');
       setDraftCustomerPhone(existingOrd.customerPhone || tbl?.reservation?.guestPhone || '');
@@ -999,7 +1018,12 @@ export function PosView() {
     setDiscountPinUnlocked(false);
     setPreviewDisplayOrder(null);
     setActiveOrderId(o.id);
-    if (o.tableId) setSelectedTableId(o.tableId);
+    const isCheckedOutCredit = o.paymentStatus === 'credit' || o.status === 'completed';
+    if (o.tableId && !isCheckedOutCredit) {
+      setSelectedTableId(o.tableId);
+    } else if (isCheckedOutCredit) {
+      setSelectedTableId('');
+    }
     const tbl = o.tableId ? branchTables.find((t) => t.id === o.tableId) : undefined;
     const manualDisc = Math.max(0, (o.discountAmount || 0) - (o.promoDiscountAmount || 0));
     setOrderCurrency(o.currency);
@@ -1074,7 +1098,8 @@ export function PosView() {
     const resolvedGuests = tbl ? Math.max(1, draftGuestCount || tbl.actualGuests || tbl.reservation?.guests || 1) : undefined;
     const fin = computeOrderFinancials({
       items: [],
-      discountAmount: 0,
+      promoDiscountAmount: 0,
+      manualDiscountAmount: 0,
       serviceChargeRate: settings.serviceChargeRate,
       taxRate: settings.taxRate,
       paidAmount: 0,
@@ -1119,6 +1144,15 @@ export function PosView() {
   const openProductPicker = (p: Product) => {
     if (!canPosCreate) {
       showToast(lang === 'lo' ? 'ບັນຊີນີ້ມີສິດເບິ່ງຢ່າງດຽວ (ບໍ່ສາມາດເພີ່ມເມນູ)' : 'View-only permission: cannot add items', 'error');
+      return;
+    }
+    if (activeOrder && (activeOrder.status === 'completed' || activeOrder.paymentStatus === 'credit')) {
+      showToast(
+        lang === 'lo'
+          ? 'ບິນຕິດໜີ້ນີ້ເຊັກອອກໂຕະໄປແລ້ວ (ສຳລັບຮັບຊຳລະເງິນຄືນເທົ່ານັ້ນ)'
+          : 'This credit bill has already checked out and is for payment collection only',
+        'info',
+      );
       return;
     }
     const grpIds = getPickerGroupIdsForProduct(p);
@@ -1223,7 +1257,8 @@ export function PosView() {
     const nextPromoDisc = calcPromoDiscountInCurrency(targetOrder.promotionId, nextSubtotal, targetOrder);
     const fin = computeOrderFinancials({
       items: nextItems,
-      discountAmount: manualDisc + nextPromoDisc,
+      promoDiscountAmount: nextPromoDisc,
+      manualDiscountAmount: manualDisc,
       serviceChargeRate: settings.serviceChargeRate,
       taxRate: settings.taxRate,
       paidAmount: targetOrder.paidAmount,
@@ -1296,7 +1331,8 @@ export function PosView() {
     const nextPromoDisc = calcPromoDiscountInCurrency(activeOrder.promotionId, nextSubtotal, activeOrder);
     const fin = computeOrderFinancials({
       items: nextItems,
-      discountAmount: manualDisc + nextPromoDisc,
+      promoDiscountAmount: nextPromoDisc,
+      manualDiscountAmount: manualDisc,
       serviceChargeRate: settings.serviceChargeRate,
       taxRate: settings.taxRate,
       paidAmount: activeOrder.paidAmount,
@@ -1368,9 +1404,12 @@ export function PosView() {
     const nextItems = activeOrder.items.map((it) =>
       it.lineId === line.lineId ? { ...it, modifiers: nextMods, modifierDelta: modDelta } : it,
     );
+    const promoDisc = activeOrder.promoDiscountAmount || 0;
+    const manualDisc = Math.max(0, (activeOrder.discountAmount || 0) - promoDisc);
     const fin = computeOrderFinancials({
       items: nextItems,
-      discountAmount: activeOrder.discountAmount,
+      promoDiscountAmount: promoDisc,
+      manualDiscountAmount: manualDisc,
       serviceChargeRate: settings.serviceChargeRate,
       taxRate: settings.taxRate,
       paidAmount: activeOrder.paidAmount,
@@ -1378,7 +1417,7 @@ export function PosView() {
       baseCurrency: settings.baseCurrency,
       rates: activeOrder.exchangeRatesSnapshot,
     });
-    await createOrUpdatePosOrder({ ...activeOrder, items: nextItems, ...fin });
+    await createOrUpdatePosOrder({ ...activeOrder, items: nextItems, promoDiscountAmount: promoDisc, ...fin });
     const updatedLine = nextItems.find((it) => it.lineId === line.lineId) || null;
     setServingEditLine(updatedLine);
   };
@@ -1407,7 +1446,46 @@ export function PosView() {
     setGiftingLine(null);
   };
 
-  const applyDiscount = async (valStr: string) => {
+  const persistManualDiscount = async (ord: Order, valStr: string): Promise<Order> => {
+    const promoDisc = ord.promoDiscountAmount || 0;
+    const prevManual = Math.max(0, (ord.discountAmount || 0) - promoDisc);
+    const totalBeforeManual = (ord.netTotal || 0) + prevManual;
+    const parsed = Number(String(valStr || '0').replace(/,/g, '').trim());
+    const rawManual = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+    const manualDisc = Math.min(rawManual, totalBeforeManual);
+    if (rawManual > totalBeforeManual) {
+      setDiscountInput(String(manualDisc));
+    }
+    const fin = computeOrderFinancials({
+      items: ord.items,
+      promoDiscountAmount: promoDisc,
+      manualDiscountAmount: manualDisc,
+      serviceChargeRate: settings.serviceChargeRate,
+      taxRate: settings.taxRate,
+      paidAmount: ord.paidAmount,
+      currency: ord.currency,
+      baseCurrency: settings.baseCurrency,
+      rates: ord.exchangeRatesSnapshot,
+    });
+    const updated = await createOrUpdatePosOrder({ ...ord, promoDiscountAmount: promoDisc, ...fin });
+    return updated;
+  };
+
+  const flushPendingDiscount = async (): Promise<Order | null> => {
+    if (discountSaveTimerRef.current !== null) {
+      window.clearTimeout(discountSaveTimerRef.current);
+      discountSaveTimerRef.current = null;
+    }
+    const pending = pendingDiscountValRef.current;
+    pendingDiscountValRef.current = null;
+    const currentOrd = activeOrderRef.current;
+    if (!pending || !currentOrd || currentOrd.id !== pending.orderId) {
+      return currentOrd;
+    }
+    return persistManualDiscount(currentOrd, pending.valStr);
+  };
+
+  const applyDiscount = (valStr: string) => {
     if (!canPosEdit) {
       showToast(lang === 'lo' ? 'ບໍ່ມີສິດໃຫ້ສ່ວນຫຼຸດໃນບິນ' : 'No permission to apply bill discounts', 'error');
       return;
@@ -1417,20 +1495,20 @@ export function PosView() {
       return;
     }
     setDiscountInput(valStr);
-    if (!activeOrder) return;
-    const manualDisc = Math.max(0, Number(valStr || 0));
-    const promoDisc = activeOrder.promoDiscountAmount || 0;
-    const fin = computeOrderFinancials({
-      items: activeOrder.items,
-      discountAmount: manualDisc + promoDisc,
-      serviceChargeRate: settings.serviceChargeRate,
-      taxRate: settings.taxRate,
-      paidAmount: activeOrder.paidAmount,
-      currency: activeOrder.currency,
-      baseCurrency: settings.baseCurrency,
-      rates: activeOrder.exchangeRatesSnapshot,
-    });
-    await createOrUpdatePosOrder({ ...activeOrder, ...fin });
+    const currentOrd = activeOrderRef.current;
+    if (!currentOrd) return;
+    pendingDiscountValRef.current = { orderId: currentOrd.id, valStr };
+    if (discountSaveTimerRef.current !== null) {
+      window.clearTimeout(discountSaveTimerRef.current);
+    }
+    discountSaveTimerRef.current = window.setTimeout(() => {
+      discountSaveTimerRef.current = null;
+      const pending = pendingDiscountValRef.current;
+      const latestOrd = activeOrderRef.current;
+      if (!pending || !latestOrd || latestOrd.id !== pending.orderId) return;
+      pendingDiscountValRef.current = null;
+      void persistManualDiscount(latestOrd, pending.valStr);
+    }, 180);
   };
 
   const applyPromotionToActiveOrder = async (promoId: string) => {
@@ -1439,7 +1517,8 @@ export function PosView() {
     if (!promoId) {
       const fin = computeOrderFinancials({
         items: activeOrder.items,
-        discountAmount: manualDisc,
+        promoDiscountAmount: 0,
+        manualDiscountAmount: manualDisc,
         serviceChargeRate: settings.serviceChargeRate,
         taxRate: settings.taxRate,
         paidAmount: activeOrder.paidAmount,
@@ -1470,7 +1549,8 @@ export function PosView() {
     }
     const fin = computeOrderFinancials({
       items: activeOrder.items,
-      discountAmount: manualDisc + promoDisc,
+      promoDiscountAmount: promoDisc,
+      manualDiscountAmount: manualDisc,
       serviceChargeRate: settings.serviceChargeRate,
       taxRate: settings.taxRate,
       paidAmount: activeOrder.paidAmount,
@@ -1511,7 +1591,8 @@ export function PosView() {
     );
     const fin = computeOrderFinancials({
       items: activeOrder.items,
-      discountAmount: convertedManual + convertedPromo,
+      promoDiscountAmount: convertedPromo,
+      manualDiscountAmount: convertedManual,
       serviceChargeRate: settings.serviceChargeRate,
       taxRate: settings.taxRate,
       paidAmount: convertedPaid,
@@ -1691,10 +1772,14 @@ export function PosView() {
       activeOrder.currency,
       activeOrder.exchangeRatesSnapshot,
     );
-    const nextDisc = Math.min(activeOrder.subtotal, (activeOrder.discountAmount || 0) + discInOrderCur);
+    const promoDisc = activeOrder.promoDiscountAmount || 0;
+    const prevManual = Math.max(0, (activeOrder.discountAmount || 0) - promoDisc);
+    const totalBeforeManual = (activeOrder.netTotal || 0) + prevManual;
+    const nextManual = Math.min(totalBeforeManual, prevManual + discInOrderCur);
     const fin = computeOrderFinancials({
       items: activeOrder.items,
-      discountAmount: nextDisc,
+      promoDiscountAmount: promoDisc,
+      manualDiscountAmount: nextManual,
       serviceChargeRate: settings.serviceChargeRate,
       taxRate: settings.taxRate,
       paidAmount: activeOrder.paidAmount,
@@ -1705,6 +1790,7 @@ export function PosView() {
     await createOrUpdatePosOrder({
       ...activeOrder,
       customerId: attachedMember.id,
+      promoDiscountAmount: promoDisc,
       ...fin,
     });
     await adjustCustomerPoints(
@@ -1712,7 +1798,7 @@ export function PosView() {
       -pts,
       `Redeem on ${activeOrder.orderNumber}`,
     );
-    setDiscountInput(String(nextDisc));
+    setDiscountInput(String(nextManual));
     setRedeemPointsInput('');
   };
 
@@ -1911,18 +1997,27 @@ export function PosView() {
     }
   }, [onlineOrders, orders, pendingOpenOnlineOrderId, reopenOrderFromHistory]);
 
-  const openPaymentDialog = () => {
+  const openPaymentDialog = async () => {
     if (!activeOrder) return;
     if (!canPosApprove) {
       showToast(lang === 'lo' ? 'ບໍ່ມີສິດຮັບຊຳລະເງິນ (ກະລຸນາຕິດຕໍ່ຜູ້ຈັດການ)' : 'No permission to collect POS payment', 'error');
       return;
     }
 
+    const latestOrder = (await flushPendingDiscount()) || activeOrder;
     const defaultSpIds = sponsoredByActiveOrder.map((s) => s.id);
     setIncludeSponsoredIds(defaultSpIds);
     setAutoSendUnsentOnPay(unsentCount > 0);
-    setPayCurrency(activeOrder.currency);
-    const totalDue = computeCombinedDueInCurrency(activeOrder.currency, defaultSpIds);
+    setPayCurrency(latestOrder.currency);
+    const ownDue = convertCurrency(latestOrder.dueAmount, latestOrder.currency, latestOrder.currency, latestOrder.exchangeRatesSnapshot);
+    const spDue = sponsoredByActiveOrder
+      .filter((s) => defaultSpIds.includes(s.id))
+      .reduce(
+        (sum, s) => sum + convertCurrency(s.dueAmount, s.currency, latestOrder.currency, s.exchangeRatesSnapshot),
+        0,
+      );
+    const totalDue =
+      latestOrder.currency === 'LAK' ? Math.round(ownDue + spDue) : Math.round((ownDue + spDue) * 100) / 100;
     setPayAmount(String(totalDue));
     setCashTendered(String(totalDue));
     const defaultAcc =
@@ -1933,7 +2028,7 @@ export function PosView() {
     setPayError('');
     setShowPayModal(true);
     if (!defaultAcc) {
-      void ensureDefaultBranchAccount(activeOrder.branchId || effectiveBranchId).then((createdAcc) => {
+      void ensureDefaultBranchAccount(latestOrder.branchId || effectiveBranchId).then((createdAcc) => {
         if (createdAcc) {
           setPayAccountId((prev) => prev || createdAcc.id);
         }
@@ -1941,7 +2036,7 @@ export function PosView() {
     }
   };
 
-  const openCreditBillModal = () => {
+  const openCreditBillModal = async () => {
     if (!activeOrder) return;
     if (!canPosApprove) {
       showToast(
@@ -1950,6 +2045,7 @@ export function PosView() {
       );
       return;
     }
+    await flushPendingDiscount();
     const defaultDue = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
     setCreditCustomerName((draftCustomerName || activeOrder.customerName || '').trim());
     setCreditCustomerPhone((draftCustomerPhone || activeOrder.customerPhone || '').trim());
@@ -2034,7 +2130,7 @@ export function PosView() {
         const bName = payBranch?.name || 'Restaurant and SD Coffee TLD';
         const bNameLo = payBranch?.nameLo || bName;
         const paidChange = payMethod === 'cash' ? Math.max(0, (tendered > 0 ? tendered : amt) - amt) : 0;
-        const totalDiscountPaid = (Number(updated.discountAmount) || 0) + (Number(updated.promoDiscountAmount) || 0);
+        const totalDiscountPaid = Number(updated.discountAmount) || 0;
         paidDisplayHoldRef.current = Date.now() + 6500;
         publishCustomerDisplay({
           branchId: updated.branchId || effectiveBranchId,
@@ -2157,11 +2253,9 @@ export function PosView() {
   };
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 xl:gap-3 items-start">
-      {/* Left Menu & Tables Section (Expands to 12 cols when bill is hidden) */}
-      <div className={`${isBillVisible ? 'md:col-span-7 min-w-0' : 'md:col-span-12 min-w-0'} space-y-2.5 xl:space-y-3`}>
-        {/* Mode Bar, Table Selector (dine_in only), and Open Bills */}
-        <div className="surface-card rounded-2xl p-2.5 xl:p-3 space-y-2 xl:space-y-2.5 overflow-hidden">
+    <div className="space-y-2.5 xl:space-y-3">
+      {/* Full-Width Top Bar: Mode Bar, Alerts, Table Selector (dine_in only), and Open Bills Strip */}
+      <div className="surface-card rounded-2xl p-2.5 xl:p-3 space-y-2 xl:space-y-2.5 overflow-hidden">
           <WheelScrollStrip className="flex items-center gap-2 pt-2 pb-0.5 pl-0.5 pr-1 max-w-full">
             {(
               [
@@ -3221,11 +3315,20 @@ export function PosView() {
               </WheelScrollStrip>
             );
           })()}
-        </div>
+      </div>
 
-        {/* History Panel or Search & Categories + Menu Grid */}
-        {posMode === 'history' ? (
-          <div className="surface-card rounded-2xl p-3 xl:p-4 space-y-3">
+      {/* Main Split Row: Search & Menu (Left) Aligned Level With Compact Bill Panel (Right) */}
+      <div
+        className={
+          isBillVisible
+            ? 'grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_355px] lg:grid-cols-[minmax(0,1fr)_385px] xl:grid-cols-[minmax(0,1fr)_410px] gap-2.5 xl:gap-3 items-start'
+            : 'grid grid-cols-1 gap-2.5 xl:gap-3 items-start'
+        }
+      >
+        <div className="min-w-0">
+          {/* History Panel or Search & Categories + Menu Grid */}
+          {posMode === 'history' ? (
+            <div className="surface-card rounded-2xl p-2.5 xl:p-3 space-y-3">
             {/* Header & Search + Date Scope (Day / Month / Year / All) + Bill Type */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5DFD3] pb-3">
               <div className="flex items-center gap-2">
@@ -3766,25 +3869,28 @@ export function PosView() {
           </div>
         </div>
         )}
-      </div>
+        </div>
 
-      {/* Right 5 Cols (Inline Sticky Bill Panel across mobile, tablet, and laptop) */}
-      {isBillVisible && (() => {
-        const hasBillTable = Boolean(activeOrder?.tableId || (posMode === 'dine_in' && selectedTableId));
-        const billTable = hasBillTable
-          ? branchTables.find((t) => t.id === (activeOrder?.tableId || selectedTableId))
-          : undefined;
-        const currentGuests = activeOrder?.guestCount || billTable?.actualGuests || draftGuestCount || 1;
-        const entryMs =
-          billTable?.occupiedAtMs || (billTable?.status !== 'reserved' ? activeOrder?.createdAtMs : undefined);
-        const isReservedTable = billTable?.status === 'reserved';
+        {/* Right 5 Cols (Inline Sticky Bill Panel aligned flush with Menu Search Bar) */}
+        {isBillVisible && (() => {
+          const isCheckedOutCreditBill = Boolean(
+            activeOrder && (activeOrder.paymentStatus === 'credit' || activeOrder.status === 'completed'),
+          );
+          const hasBillTable = !isCheckedOutCreditBill && Boolean(activeOrder?.tableId || (posMode === 'dine_in' && selectedTableId));
+          const billTable = hasBillTable
+            ? branchTables.find((t) => t.id === (activeOrder?.tableId || selectedTableId))
+            : undefined;
+          const currentGuests = activeOrder?.guestCount || billTable?.actualGuests || draftGuestCount || 1;
+          const entryMs =
+            billTable?.occupiedAtMs || (billTable?.status !== 'reserved' ? activeOrder?.createdAtMs : undefined);
+          const isReservedTable = billTable?.status === 'reserved';
 
-        return (
-        <div className="md:col-span-5 min-w-0">
-        <div
-          ref={billPanelRef}
-          className="surface-card rounded-2xl p-2.5 xl:p-3.5 md:sticky md:top-14 xl:top-16 scroll-mt-20 space-y-2 xl:space-y-2.5 overflow-hidden"
-        >
+          return (
+          <div className="min-w-0 w-full">
+          <div
+            ref={billPanelRef}
+            className="surface-card rounded-2xl p-2.5 xl:p-3 md:sticky md:top-14 xl:top-16 scroll-mt-20 space-y-2 xl:space-y-2.5 overflow-hidden"
+          >
           <div className="flex items-start justify-between gap-1.5 xl:gap-2 border-b border-[#E5DFD3] pb-2 min-w-0">
             <div className="min-w-0 flex-1">
               <div className="text-xs xl:text-sm font-bold text-[#1A241E] truncate">
@@ -3799,7 +3905,13 @@ export function PosView() {
                       : 'Current Ticket'}
               </div>
               <div className="text-xs text-[#526056] font-mono-num mt-0.5 flex items-center gap-1">
-                {hasBillTable ? (
+                {isCheckedOutCreditBill && activeOrder ? (
+                  <span className="text-rose-700 font-semibold truncate">
+                    {lang === 'lo'
+                      ? `ຮັບຊຳລະໜີ້ຄືນ · ${activeOrder.orderNumber} · ${formatTimeHM(activeOrder.createdAtMs)}`
+                      : `Credit Repayment · ${activeOrder.orderNumber} · ${formatTimeHM(activeOrder.createdAtMs)}`}
+                  </span>
+                ) : hasBillTable ? (
                   isReservedTable ? (
                     <>
                       <Calendar className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
@@ -3834,7 +3946,7 @@ export function PosView() {
             </div>
 
               <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
-                {activeOrder && canPosCreate && (
+                {activeOrder && canPosCreate && !isCheckedOutCreditBill && (
                   <button
                     type="button"
                     onClick={async () => {
@@ -3873,16 +3985,16 @@ export function PosView() {
               </div>
             </div>
 
-          {/* Order Actions Bar (Moved above Guest Name): Move Table / Split / Merge / Sponsor */}
-          {activeOrder && canPosEdit && (
-            <div className="flex flex-wrap gap-1 xl:gap-1.5">
+          {/* Order Actions Bar: Even 4-column row fitting edge-to-edge */}
+          {activeOrder && canPosEdit && !isCheckedOutCreditBill && (
+            <div className="grid grid-cols-4 gap-1">
               <button
                 type="button"
                 onClick={() => setShowMoveModal(true)}
-                className="inline-flex items-center gap-1 px-2 py-1 xl:px-2.5 xl:py-1.5 rounded-lg border border-[#E5DFD3] text-[11px] xl:text-xs font-medium hover:bg-[#FAF7F2] cursor-pointer whitespace-nowrap"
+                className="w-full inline-flex items-center justify-center gap-1 px-1 py-1.5 rounded-lg border border-[#E5DFD3] text-[10.5px] xl:text-[11px] font-medium hover:bg-[#FAF7F2] cursor-pointer whitespace-nowrap min-w-0"
               >
-                <ArrowRightLeft className="w-3 h-3 xl:w-3.5 xl:h-3.5" />
-                <span>{lang === 'lo' ? 'ຍ້າຍໂຕະ' : 'Move'}</span>
+                <ArrowRightLeft className="w-3 h-3 shrink-0" />
+                <span className="truncate">{lang === 'lo' ? 'ຍ້າຍໂຕະ' : 'Move'}</span>
               </button>
               <button
                 type="button"
@@ -3891,32 +4003,69 @@ export function PosView() {
                   setSplitPayerTableId('');
                   setShowSplitModal(true);
                 }}
-                className="inline-flex items-center gap-1 px-2 py-1 xl:px-2.5 xl:py-1.5 rounded-lg border border-[#E5DFD3] text-[11px] xl:text-xs font-medium hover:bg-[#FAF7F2] cursor-pointer whitespace-nowrap"
+                className="w-full inline-flex items-center justify-center gap-1 px-1 py-1.5 rounded-lg border border-[#E5DFD3] text-[10.5px] xl:text-[11px] font-medium hover:bg-[#FAF7F2] cursor-pointer whitespace-nowrap min-w-0"
               >
-                <Split className="w-3 h-3 xl:w-3.5 xl:h-3.5" />
-                <span>{lang === 'lo' ? 'ແຍກບິນ' : 'Split'}</span>
+                <Split className="w-3 h-3 shrink-0" />
+                <span className="truncate">{lang === 'lo' ? 'ແຍກບິນ' : 'Split'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setShowMergeModal(true)}
-                className="inline-flex items-center gap-1 px-2 py-1 xl:px-2.5 xl:py-1.5 rounded-lg border border-[#E5DFD3] text-[11px] xl:text-xs font-medium hover:bg-[#FAF7F2] cursor-pointer whitespace-nowrap"
+                className="w-full inline-flex items-center justify-center gap-1 px-1 py-1.5 rounded-lg border border-[#E5DFD3] text-[10.5px] xl:text-[11px] font-medium hover:bg-[#FAF7F2] cursor-pointer whitespace-nowrap min-w-0"
               >
-                <GitMerge className="w-3 h-3 xl:w-3.5 xl:h-3.5" />
-                <span>{lang === 'lo' ? 'ລວມບິນ' : 'Merge'}</span>
+                <GitMerge className="w-3 h-3 shrink-0" />
+                <span className="truncate">{lang === 'lo' ? 'ລວມບິນ' : 'Merge'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setShowSponsorModal(true)}
-                className="inline-flex items-center gap-1 px-2 py-1 xl:px-2.5 xl:py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-[#14532D] text-[11px] xl:text-xs font-semibold hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                className="w-full inline-flex items-center justify-center gap-1 px-1 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-[#14532D] text-[10.5px] xl:text-[11px] font-semibold hover:bg-emerald-100 cursor-pointer whitespace-nowrap min-w-0"
               >
-                <HandCoins className="w-3 h-3 xl:w-3.5 xl:h-3.5" />
-                <span>{lang === 'lo' ? 'ຈ່າຍໃຫ້ໂຕະອື່ນ' : 'Sponsor Table'}</span>
+                <HandCoins className="w-3 h-3 shrink-0" />
+                <span className="truncate">{lang === 'lo' ? 'ຈ່າຍໃຫ້ໂຕະອື່ນ' : 'Sponsor'}</span>
               </button>
             </div>
           )}
 
-          {/* Compact 3-Column Guest Strip: Name | Phone | Guest Count */}
-          <div className={`grid gap-2 ${hasBillTable ? 'grid-cols-3' : 'grid-cols-2'}`}>
+          {/* Guest Count Row (Above Customer Name / Below Action Buttons) */}
+          {hasBillTable && (
+            <div className="h-8 px-2.5 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#526056] min-w-0">
+                <Users className="w-3.5 h-3.5 text-[#14532D] shrink-0" />
+                <span className="truncate">
+                  {lang === 'lo'
+                    ? isReservedTable
+                      ? 'ຈຳນວນຜູ້ຈອງ / ຜູ້ນັ່ງຮ່ວມ'
+                      : 'ຈຳນວນລູກຄ້າ / ຜູ້ນັ່ງຮ່ວມ'
+                    : isReservedTable
+                      ? 'Reserved Party Size'
+                      : 'Guests at Table'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleAdjustBillGuestCount(Math.max(1, currentGuests - 1))}
+                  className="w-5 h-5 rounded border border-[#E5DFD3] bg-white flex items-center justify-center text-[#526056] hover:text-[#1A241E] cursor-pointer"
+                >
+                  <Minus className="w-2.5 h-2.5" />
+                </button>
+                <span className="px-1.5 text-xs font-mono-num font-bold text-[#1A241E] whitespace-nowrap">
+                  {currentGuests} {lang === 'lo' ? 'ຄົນ' : 'pax'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleAdjustBillGuestCount(currentGuests + 1)}
+                  className="w-5 h-5 rounded border border-[#E5DFD3] bg-white flex items-center justify-center text-[#526056] hover:text-[#1A241E] cursor-pointer"
+                >
+                  <Plus className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Clean 2-Column Guest Strip: Name | Phone */}
+          <div className="grid grid-cols-2 gap-2">
             <div ref={customerNameBoxRef} className="relative">
               <User className="w-3.5 h-3.5 text-[#526056] absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -4064,30 +4213,6 @@ export function PosView() {
                 className="w-full h-8 pl-8 pr-2 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2] text-xs font-mono-num focus:outline-none focus:border-[#14532D]"
               />
             </div>
-            {hasBillTable && (
-              <div className="h-8 px-2 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2] flex items-center justify-between gap-1">
-                <Users className="w-3.5 h-3.5 text-[#14532D] shrink-0" />
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => void handleAdjustBillGuestCount(Math.max(1, currentGuests - 1))}
-                    className="w-5 h-5 rounded border border-[#E5DFD3] bg-white flex items-center justify-center text-[#526056] hover:text-[#1A241E] cursor-pointer"
-                  >
-                    <Minus className="w-2.5 h-2.5" />
-                  </button>
-                  <span className="px-1 text-xs font-mono-num font-bold text-[#1A241E] whitespace-nowrap">
-                    {currentGuests} {lang === 'lo' ? 'ຄົນ' : ''}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleAdjustBillGuestCount(currentGuests + 1)}
-                    className="w-5 h-5 rounded border border-[#E5DFD3] bg-white flex items-center justify-center text-[#526056] hover:text-[#1A241E] cursor-pointer"
-                  >
-                    <Plus className="w-2.5 h-2.5" />
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Member Loyalty Strip: Attach Member, Quick Register & Points Redemption */}
@@ -4403,8 +4528,29 @@ export function PosView() {
             )}
           </div>
 
-          {/* Totals & Discount */}
-          {activeOrder && (
+          {/* Totals & Post-Tax Extra Discount */}
+          {activeOrder && (() => {
+            const promoDiscVal = activeOrder.promoDiscountAmount || 0;
+            const savedManualDiscVal = Math.max(0, (activeOrder.discountAmount || 0) - promoDiscVal);
+            const totalBeforeManual = activeOrder.netTotal + savedManualDiscVal;
+            const parsedInput = Number(String(discountInput || '0').replace(/,/g, '').trim());
+            const liveManualDisc = Math.min(
+              totalBeforeManual,
+              Number.isFinite(parsedInput) ? Math.max(0, parsedInput) : savedManualDiscVal,
+            );
+            const liveNetTotal = Math.max(
+              0,
+              activeOrder.currency === 'LAK'
+                ? Math.round(totalBeforeManual - liveManualDisc)
+                : Math.round((totalBeforeManual - liveManualDisc) * 100) / 100,
+            );
+            const liveDueAmount = Math.max(
+              0,
+              activeOrder.currency === 'LAK'
+                ? Math.round(liveNetTotal - activeOrder.paidAmount)
+                : Math.round((liveNetTotal - activeOrder.paidAmount) * 100) / 100,
+            );
+            return (
             <div className="border-t border-[#E5DFD3] pt-3 space-y-2 text-xs">
               <div className="flex items-center justify-between">
                 <span className="text-[#526056]">{lang === 'lo' ? 'ຍອດກ່ອນຫຼຸດ' : 'Subtotal'}</span>
@@ -4413,7 +4559,7 @@ export function PosView() {
                 </span>
               </div>
 
-              {/* Promotion Selector */}
+              {/* Promotion Selector (Pre-Tax) */}
               {activePosPromotions.length > 0 && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1 text-[#526056]">
@@ -4438,42 +4584,17 @@ export function PosView() {
                 </div>
               )}
 
-              {(activeOrder.promoDiscountAmount || 0) > 0 && (
+              {promoDiscVal > 0 && (
                 <div className="flex items-center justify-between text-[#14532D] font-semibold">
                   <span>
                     {lang === 'lo' ? 'ສ່ວນຫຼຸດໂປຣໂມຊັ້ນ' : 'Promo Discount'}
                     {activeOrder.promotionName ? ` (${activeOrder.promotionName})` : ''}
                   </span>
                   <span className="font-mono-num">
-                    -{formatMoney(activeOrder.promoDiscountAmount || 0, activeOrder.currency)}
+                    -{formatMoney(promoDiscVal, activeOrder.currency)}
                   </span>
                 </div>
               )}
-
-              {/* Manual Discount (PIN-locked when Manager PIN is set) */}
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[#526056]">{lang === 'lo' ? 'ສ່ວນຫຼຸດເພີ່ມເຕີມ' : 'Manual Discount'}</span>
-                <div className="flex items-center gap-1.5">
-                  {Boolean((settings.managerPin || '').trim()) && !discountPinUnlocked && (
-                    <button
-                      type="button"
-                      disabled={!canPosEdit}
-                      onClick={() => setShowDiscountPinModal(true)}
-                      className="inline-flex items-center gap-1 px-2 h-8 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-[11px] font-bold hover:bg-amber-100 cursor-pointer disabled:opacity-50"
-                    >
-                      <KeyRound className="w-3 h-3" />
-                      <span>{lang === 'lo' ? 'PIN' : 'Unlock'}</span>
-                    </button>
-                  )}
-                  <FormattedNumberInput
-                    disabled={!canPosEdit || (Boolean((settings.managerPin || '').trim()) && !discountPinUnlocked)}
-                    value={discountInput}
-                    onValueChange={(v) => void applyDiscount(v)}
-                    allowDecimal={activeOrder.currency !== 'LAK'}
-                    className="w-24 xl:w-28 h-8 px-2 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2] text-right font-mono-num font-semibold disabled:opacity-60"
-                  />
-                </div>
-              </div>
 
               {activeOrder.serviceChargeAmount > 0 && (
                 <div className="flex items-center justify-between gap-2 min-w-0">
@@ -4495,28 +4616,74 @@ export function PosView() {
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E5DFD3] text-xs xl:text-sm font-bold text-[#1A241E] min-w-0">
-                <span className="truncate">{lang === 'lo' ? 'ຍອດສຸດທິ' : 'Net Total'}</span>
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E5DFD3] text-xs font-bold text-[#1A241E] min-w-0">
+                <span className="truncate">{lang === 'lo' ? 'ລວມຍອດສຸດທິ' : 'Total (Incl. Tax)'}</span>
+                <span className="font-mono-num text-sm text-[#1A241E] shrink-0">
+                  {formatMoney(totalBeforeManual, activeOrder.currency)}
+                </span>
+              </div>
+
+              {/* Post-Tax Extra Discount / Rounding (Placed in lower bill summary directly above Payable Total) */}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#526056] font-medium">
+                  {lang === 'lo' ? 'ສ່ວນຫຼຸດເພີ່ມເຕີມ' : 'Extra Discount'}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {Boolean((settings.managerPin || '').trim()) && !discountPinUnlocked && (
+                    <button
+                      type="button"
+                      disabled={!canPosEdit}
+                      onClick={() => setShowDiscountPinModal(true)}
+                      className="inline-flex items-center gap-1 px-2 h-8 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-[11px] font-bold hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      <span>{lang === 'lo' ? 'PIN' : 'Unlock'}</span>
+                    </button>
+                  )}
+                  <FormattedNumberInput
+                    disabled={!canPosEdit || (Boolean((settings.managerPin || '').trim()) && !discountPinUnlocked)}
+                    value={discountInput}
+                    onValueChange={(v) => applyDiscount(v)}
+                    allowDecimal={activeOrder.currency !== 'LAK'}
+                    className="w-24 xl:w-28 h-8 px-2 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2] text-right font-mono-num font-semibold text-red-700 disabled:opacity-60"
+                  />
+                </div>
+              </div>
+
+              {activeOrder.paidAmount > 0 && (
+                <>
+                  <div className="flex items-center justify-between gap-2 text-[11px] xl:text-xs min-w-0">
+                    <span className="text-[#526056] truncate">{lang === 'lo' ? 'ຍອດຫຼັງຫຼຸດ' : 'After Discount'}</span>
+                    <span className="font-mono-num font-semibold text-[#1A241E] shrink-0">
+                      {formatMoney(liveNetTotal, activeOrder.currency)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px] xl:text-xs min-w-0">
+                    <span className="text-[#526056] truncate">{lang === 'lo' ? 'ຮັບເງິນຈິງແລ້ວ' : 'Paid'}</span>
+                    <span className="font-mono-num text-[#15803D] font-semibold shrink-0">
+                      {formatMoney(activeOrder.paidAmount, activeOrder.currency)}
+                    </span>
+                  </div>
+                </>
+              )}
+
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-dashed border-[#E5DFD3] text-xs xl:text-sm font-bold min-w-0">
+                <span className="text-[#1A241E] truncate">
+                  {lang === 'lo'
+                    ? activeOrder.paidAmount > 0
+                      ? 'ຍອດຄ້າງຊຳລະ'
+                      : 'ຍອດຈ່າຍຈິງ'
+                    : activeOrder.paidAmount > 0
+                      ? 'Balance Due'
+                      : 'Net Payable'}
+                </span>
                 <span className="font-mono-num text-sm xl:text-base text-[#14532D] shrink-0">
-                  {formatMoney(activeOrder.netTotal, activeOrder.currency)}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 text-[11px] xl:text-xs min-w-0">
-                <span className="text-[#526056] truncate">{lang === 'lo' ? 'ຮັບເງິນຈິງແລ້ວ' : 'Paid'}</span>
-                <span className="font-mono-num text-[#15803D] font-semibold shrink-0">
-                  {formatMoney(activeOrder.paidAmount, activeOrder.currency)}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 text-[11px] xl:text-xs font-bold min-w-0">
-                <span className="text-[#526056] truncate">{lang === 'lo' ? 'ຍອດຄ້າງຊຳລະ' : 'Balance Due'}</span>
-                <span className="font-mono-num text-amber-700 shrink-0">
-                  {formatMoney(activeOrder.dueAmount, activeOrder.currency)}
+                  {formatMoney(liveDueAmount, activeOrder.currency)}
                 </span>
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {/* Primary POS Actions */}
           <div className="space-y-2 pt-1.5 xl:pt-2">
@@ -4647,6 +4814,7 @@ export function PosView() {
         </div>
         );
       })()}
+      </div>
 
       {/* Product Modifier Modal */}
       {pickingProduct && (
@@ -5231,7 +5399,7 @@ export function PosView() {
               </span>
             </button>
 
-            {canPosApprove && (activeOrder.dueAmount || 0) > 0.01 && (
+            {canPosApprove && (activeOrder.dueAmount || 0) > 0.01 && activeOrder.paymentStatus !== 'credit' && (
               <button
                 type="button"
                 disabled={paySubmitting}

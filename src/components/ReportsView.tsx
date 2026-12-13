@@ -40,7 +40,10 @@ export function ReportsView() {
 
   const summary = useMemo(() => {
     let gross = 0;
+    let serviceAndTax = 0;
     let discounts = 0;
+    let promoDiscounts = 0;
+    let manualDiscounts = 0;
     let netSales = 0;
     let received = 0;
     let due = 0;
@@ -48,8 +51,18 @@ export function ReportsView() {
     const itemMap: Record<string, { name: string; qty: number; revenue: number }> = {};
 
     for (const o of filteredOrders) {
+      const promoVal = o.promoDiscountAmount || 0;
+      const manualVal = Math.max(0, (o.discountAmount || 0) - promoVal);
       gross += convertCurrency(o.subtotal, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
+      serviceAndTax += convertCurrency(
+        (o.serviceChargeAmount || 0) + (o.taxAmount || 0),
+        o.currency,
+        settings.baseCurrency,
+        o.exchangeRatesSnapshot,
+      );
       discounts += convertCurrency(o.discountAmount, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
+      promoDiscounts += convertCurrency(promoVal, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
+      manualDiscounts += convertCurrency(manualVal, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
       netSales += convertCurrency(o.netTotal, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
       received += convertCurrency(o.paidAmount, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
       due += convertCurrency(o.dueAmount, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
@@ -71,14 +84,24 @@ export function ReportsView() {
       }
     }
 
-    const expTotal = expenses.filter((e) => branchFilter(e.branchId)).reduce((s, e) => s + (e.baseAmount || 0), 0);
+    const fromMs = dateFrom ? Date.parse(dateFrom) : 0;
+    const toMs = dateTo ? Date.parse(dateTo) + 86399999 : Infinity;
+    const filteredExpenses = expenses.filter((e) => {
+      if (!branchFilter(e.branchId)) return false;
+      const expMs = e.paidDate ? Date.parse(e.paidDate) : e.createdAtMs;
+      return expMs >= fromMs && expMs <= toMs;
+    });
+    const expTotal = filteredExpenses.reduce((s, e) => s + (e.baseAmount || 0), 0);
     const topItems = Object.values(itemMap)
       .sort((a, b) => b.revenue - a.revenue)
       .slice(0, 10);
 
     return {
       gross,
+      serviceAndTax,
       discounts,
+      promoDiscounts,
+      manualDiscounts,
       netSales,
       received,
       due,
@@ -89,7 +112,54 @@ export function ReportsView() {
       byCurrency,
       topItems,
     };
-  }, [expenses, filteredOrders, lang, payments, selectedBranchId, settings.baseCurrency]);
+  }, [dateFrom, dateTo, expenses, filteredOrders, lang, payments, selectedBranchId, settings.baseCurrency]);
+
+  const branchBreakdown = useMemo(() => {
+    if (selectedBranchId !== 'all') return [];
+    const fromMs = dateFrom ? Date.parse(dateFrom) : 0;
+    const toMs = dateTo ? Date.parse(dateTo) + 86399999 : Infinity;
+    return branches.map((b) => {
+      const bOrders = filteredOrders.filter((o) => o.branchId === b.id);
+      let gross = 0;
+      let manualDiscounts = 0;
+      let discounts = 0;
+      let netSales = 0;
+      let received = 0;
+      let due = 0;
+      let cogs = 0;
+      for (const o of bOrders) {
+        const promoVal = o.promoDiscountAmount || 0;
+        const manualVal = Math.max(0, (o.discountAmount || 0) - promoVal);
+        gross += convertCurrency(o.subtotal, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
+        discounts += convertCurrency(o.discountAmount, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
+        manualDiscounts += convertCurrency(manualVal, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
+        netSales += convertCurrency(o.netTotal, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
+        received += convertCurrency(o.paidAmount, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
+        due += convertCurrency(o.dueAmount, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
+        cogs += o.cogsCost || 0;
+      }
+      const exp = expenses
+        .filter((e) => {
+          if (e.branchId !== b.id) return false;
+          const expMs = e.paidDate ? Date.parse(e.paidDate) : e.createdAtMs;
+          return expMs >= fromMs && expMs <= toMs;
+        })
+        .reduce((s, e) => s + (e.baseAmount || 0), 0);
+      return {
+        branch: b,
+        orderCount: bOrders.length,
+        gross,
+        discounts,
+        manualDiscounts,
+        netSales,
+        received,
+        due,
+        cogs,
+        exp,
+        estNetProfit: netSales - cogs - exp,
+      };
+    });
+  }, [branches, dateFrom, dateTo, expenses, filteredOrders, selectedBranchId, settings.baseCurrency]);
 
   const dailySummary = useMemo(() => {
     const dayOrders = orders.filter(
@@ -100,8 +170,14 @@ export function ReportsView() {
     let due = 0;
     let cogs = 0;
     let soldQty = 0;
+    let manualDiscounts = 0;
+    let discounts = 0;
     const itemMap: Record<string, { name: string; qty: number; revenue: number }> = {};
     for (const o of dayOrders) {
+      const promoVal = o.promoDiscountAmount || 0;
+      const manualVal = Math.max(0, (o.discountAmount || 0) - promoVal);
+      discounts += convertCurrency(o.discountAmount, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
+      manualDiscounts += convertCurrency(manualVal, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
       netSales += convertCurrency(o.netTotal, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
       received += convertCurrency(o.paidAmount, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
       due += convertCurrency(o.dueAmount, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot);
@@ -126,6 +202,8 @@ export function ReportsView() {
     return {
       orderCount: dayOrders.length,
       soldQty,
+      discounts,
+      manualDiscounts,
       netSales,
       received,
       due,
@@ -146,24 +224,31 @@ export function ReportsView() {
   );
 
   const exportCsv = () => {
-    const header = 'OrderNumber,Branch,Source,Type,Currency,Subtotal,Discount,NetTotal,Paid,Due,COGS,Status\n';
+    const header =
+      'OrderNumber,Branch,Source,Type,Currency,Subtotal,PromoDiscount,ServiceCharge,VAT,ExtraDiscount,TotalDiscount,NetTotal,Paid,Due,COGS,Status\n';
     const rows = filteredOrders
-      .map((o) =>
-        [
+      .map((o) => {
+        const promoDisc = o.promoDiscountAmount || 0;
+        const extraDisc = Math.max(0, (o.discountAmount || 0) - promoDisc);
+        return [
           o.orderNumber,
           o.branchId,
           o.source,
           o.orderType,
           o.currency,
           o.subtotal,
+          promoDisc,
+          o.serviceChargeAmount,
+          o.taxAmount,
+          extraDisc,
           o.discountAmount,
           o.netTotal,
           o.paidAmount,
           o.dueAmount,
           o.cogsCost,
           o.status,
-        ].join(','),
-      )
+        ].join(',');
+      })
       .join('\n');
     const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -377,6 +462,11 @@ export function ReportsView() {
                 <div className="text-[10.5px] xl:text-[11px] text-[#526056] font-mono-num break-words leading-tight mt-0.5">
                   {dailySummary.orderCount} {lang === 'lo' ? 'ບິນ' : 'orders'} · {formatMoney(dailySummary.netSales, settings.baseCurrency)}
                 </div>
+                {dailySummary.manualDiscounts > 0 && (
+                  <div className="text-[10px] text-red-700 font-mono-num mt-0.5">
+                    {lang === 'lo' ? 'ສ່ວນຕ່າງສ່ວນຫຼຸດເພີ່ມ:' : 'Extra Disc.:'} -{formatMoney(dailySummary.manualDiscounts, settings.baseCurrency)}
+                  </div>
+                )}
               </div>
               <div className="surface-mint rounded-lg p-2.5 xl:p-3 min-w-0">
                 <div className="text-[#526056] text-[10.5px] xl:text-xs leading-tight">{lang === 'lo' ? 'ເງິນຮັບຈິງ' : 'Cash Received'}</div>
@@ -459,6 +549,98 @@ export function ReportsView() {
             </div>
           </div>
 
+          {/* Multi-Branch Revenue, Extra Discount & Profit Comparison (Owner All-Branch View) */}
+          {selectedBranchId === 'all' && branchBreakdown.length > 0 && (
+            <div className="surface-card rounded-xl overflow-hidden">
+              <div className="px-4 py-3 bg-[#FAF7F2] border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-[#1A241E]">
+                    {lang === 'lo'
+                      ? 'ສະຫຼຸບລາຍຮັບ-ລາຍຈ່າຍ ແຍກຕາມສາຂາ & ລວມທຸກສາຂາ'
+                      : 'Per-Branch & Consolidated Multi-Branch Summary'}
+                  </h2>
+                  <p className="text-[11px] text-[#526056]">
+                    {lang === 'lo'
+                      ? 'ສຳລັບເຈົ້າຂອງຮ້ານ: ກວດສອບທັງໝົດລວມກັນ ຫຼື ເລືອກເບິ່ງສະເພາະສາຂາຈາກແຖບເທິງສຸດ'
+                      : 'Owner consolidated view across all branches alongside individual branch totals'}
+                  </p>
+                </div>
+                <span className="text-xs font-mono-num font-semibold text-[#526056]">{settings.baseCurrency}</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-[#E5DFD3] bg-[#FAF7F2]/60 text-[#526056]">
+                      <th className="text-left px-3.5 py-2.5 font-semibold">{lang === 'lo' ? 'ສາຂາ / ຈຸດ' : 'Branch'}</th>
+                      <th className="text-right px-3 py-2.5 font-semibold">{lang === 'lo' ? 'ບິນ' : 'Orders'}</th>
+                      <th className="text-right px-3 py-2.5 font-semibold">{lang === 'lo' ? 'ກ່ອນຫຼຸດ' : 'Gross'}</th>
+                      <th className="text-right px-3 py-2.5 font-semibold">{lang === 'lo' ? 'ສ່ວນຫຼຸດເພີ່ມ' : 'Extra Disc.'}</th>
+                      <th className="text-right px-3 py-2.5 font-semibold">{lang === 'lo' ? 'ຍອດຂາຍສຸດທິ' : 'Net Sales'}</th>
+                      <th className="text-right px-3 py-2.5 font-semibold">{lang === 'lo' ? 'ຮັບຈິງ' : 'Received'}</th>
+                      <th className="text-right px-3 py-2.5 font-semibold">{lang === 'lo' ? 'ລາຍຈ່າຍ' : 'Expenses'}</th>
+                      <th className="text-right px-3.5 py-2.5 font-semibold">{lang === 'lo' ? 'ກຳໄລປະມານ' : 'Est. Profit'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {branchBreakdown.map((row) => (
+                      <tr key={row.branch.id} className="border-b border-[#E5DFD3] hover:bg-[#FAF7F2]/70">
+                        <td className="px-3.5 py-2.5 font-semibold text-[#1A241E]">
+                          {lang === 'lo' ? row.branch.nameLo : row.branch.name}
+                          <span className="ml-1.5 text-[10px] font-mono-num text-[#526056]">{row.branch.code}</span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono-num">{row.orderCount}</td>
+                        <td className="px-3 py-2.5 text-right font-mono-num">{formatMoney(row.gross, settings.baseCurrency)}</td>
+                        <td className="px-3 py-2.5 text-right font-mono-num text-red-700">
+                          {row.manualDiscounts > 0 ? `-${formatMoney(row.manualDiscounts, settings.baseCurrency)}` : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono-num font-bold text-[#1A241E]">
+                          {formatMoney(row.netSales, settings.baseCurrency)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono-num text-[#15803D] font-semibold">
+                          {formatMoney(row.received, settings.baseCurrency)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono-num text-red-700">
+                          {formatMoney(row.exp, settings.baseCurrency)}
+                        </td>
+                        <td
+                          className={`px-3.5 py-2.5 text-right font-mono-num font-bold ${
+                            row.estNetProfit >= 0 ? 'text-[#14532D]' : 'text-red-700'
+                          }`}
+                        >
+                          {formatMoney(row.estNetProfit, settings.baseCurrency)}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="bg-[#EAF7EE] border-t-2 border-[#7BB894] font-bold text-[#14532D]">
+                      <td className="px-3.5 py-2.5">{lang === 'lo' ? 'ລວມທຸກສາຂາ (Grand Total)' : 'All Branches Combined'}</td>
+                      <td className="px-3 py-2.5 text-right font-mono-num">
+                        {branchBreakdown.reduce((s, r) => s + r.orderCount, 0)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono-num">
+                        {formatMoney(branchBreakdown.reduce((s, r) => s + r.gross, 0), settings.baseCurrency)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono-num text-red-700">
+                        -{formatMoney(branchBreakdown.reduce((s, r) => s + r.manualDiscounts, 0), settings.baseCurrency)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono-num">
+                        {formatMoney(branchBreakdown.reduce((s, r) => s + r.netSales, 0), settings.baseCurrency)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono-num text-[#15803D]">
+                        {formatMoney(branchBreakdown.reduce((s, r) => s + r.received, 0), settings.baseCurrency)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono-num text-red-700">
+                        {formatMoney(branchBreakdown.reduce((s, r) => s + r.exp, 0), settings.baseCurrency)}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right font-mono-num">
+                        {formatMoney(branchBreakdown.reduce((s, r) => s + r.estNetProfit, 0), settings.baseCurrency)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {/* Accounting Breakdown */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 xl:gap-6">
             <div className="surface-card rounded-xl p-3.5 sm:p-5 space-y-2.5 text-sm">
@@ -469,9 +651,31 @@ export function ReportsView() {
                 <span className="text-[#526056]">{lang === 'lo' ? 'ຍອດຂາຍລວມກ່ອນຫຼຸດ' : 'Gross Sales'}</span>
                 <span className="font-mono-num shrink-0">{formatMoney(summary.gross, settings.baseCurrency)}</span>
               </div>
+              {summary.serviceAndTax > 0 && (
+                <div className="flex justify-between gap-2 text-xs">
+                  <span className="text-[#526056]">{lang === 'lo' ? 'ຄ່າບໍລິການ & ອາກອນ VAT' : 'Service Charge & VAT'}</span>
+                  <span className="font-mono-num shrink-0">+{formatMoney(summary.serviceAndTax, settings.baseCurrency)}</span>
+                </div>
+              )}
               <div className="flex justify-between gap-2">
-                <span className="text-[#526056]">{lang === 'lo' ? 'ສ່ວນຫຼຸດ' : 'Discounts'}</span>
+                <span className="text-[#526056]">{lang === 'lo' ? 'ສ່ວນຫຼຸດລວມທັງໝົດ' : 'Total Discounts'}</span>
                 <span className="font-mono-num text-red-700 shrink-0">-{formatMoney(summary.discounts, settings.baseCurrency)}</span>
+              </div>
+              <div className="flex justify-between gap-2 text-xs pl-3">
+                <span className="text-[#526056]">
+                  {lang === 'lo' ? '• ສ່ວນຫຼຸດໂປຣໂມຊັ້ນ' : '• Promo Discounts'}
+                </span>
+                <span className="font-mono-num text-[#526056] shrink-0">
+                  -{formatMoney(summary.promoDiscounts, settings.baseCurrency)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2 text-xs pl-3">
+                <span className="text-amber-800 font-medium">
+                  {lang === 'lo' ? '• ສ່ວນຕ່າງຈາກສ່ວນຫຼຸດເພີ່ມເຕີມ (ແກ້ຍອດ/ປັດເສດ)' : '• Extra / Rounding Discount Variance'}
+                </span>
+                <span className="font-mono-num font-bold text-red-700 shrink-0">
+                  -{formatMoney(summary.manualDiscounts, settings.baseCurrency)}
+                </span>
               </div>
               <div className="flex justify-between gap-2 font-bold pt-1 border-t border-[#E5DFD3]">
                 <span>{lang === 'lo' ? 'ຍອດຂາຍສຸດທິ' : 'Net Sales'}</span>

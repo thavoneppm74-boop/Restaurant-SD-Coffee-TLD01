@@ -145,7 +145,15 @@ export function PublicOrderingView({
       displayCurrency,
     );
 
-  const [branchId, setBranchId] = useState(branches[0]?.id || 'branch_vte');
+  const [branchId, setBranchId] = useState(() => {
+    try {
+      const paramBranch = new URLSearchParams(window.location.search).get('branch');
+      if (paramBranch) return paramBranch;
+    } catch {
+      // ignore
+    }
+    return branches[0]?.id || 'branch_vte';
+  });
   const [catFilter, setCatFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [cart, setCart] = useState<OrderLineItem[]>([]);
@@ -214,8 +222,9 @@ export function PublicOrderingView({
   const headerScrollRef = useRef<HTMLDivElement | null>(null);
 
   const bookingUrl = useMemo(() => {
-    return `${getShareableBaseUrl(undefined, detectedLanOrigins[0])}/?order=1#tables`;
-  }, [detectedLanOrigins]);
+    const branchParam = branchId ? `&branch=${encodeURIComponent(branchId)}` : '';
+    return `${getShareableBaseUrl(undefined, detectedLanOrigins[0])}/?order=1${branchParam}#tables`;
+  }, [detectedLanOrigins, branchId]);
 
   useEffect(() => {
     if (!bookingUrl) return;
@@ -1080,6 +1089,31 @@ export function PublicOrderingView({
             className="w-full h-full object-cover absolute inset-0"
           />
           <div className="relative z-10 min-h-[165px] lg:min-h-[240px] bg-gradient-to-t from-[#1A241E]/90 via-[#1A241E]/55 to-[#1A241E]/25 flex flex-col justify-end p-4 lg:p-6 text-white">
+            {bookingQrDataUrl && (
+              <div className="mb-2.5 flex items-center">
+                <button
+                  type="button"
+                  onClick={() => setShowBookingQrModal(true)}
+                  title={lang === 'lo' ? 'ກົດເພື່ອຂະຫຍາຍ QR ຫຼື ດາວໂຫຼດ' : 'Click to enlarge or download QR'}
+                  className="inline-flex items-center gap-2.5 p-1.5 pr-3 rounded-xl bg-white/95 hover:bg-white text-[#1A241E] border border-white/80 shadow-md transition-transform hover:scale-[1.01] cursor-pointer"
+                >
+                  <img
+                    src={bookingQrDataUrl}
+                    alt={lang === 'lo' ? 'QR ສັ່ງອາຫານ & ຈອງໂຕະອອນລາຍ' : 'Online Order & Table Booking QR'}
+                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-lg border border-[#E5DFD3] bg-white shrink-0"
+                  />
+                  <div className="text-left leading-tight">
+                    <div className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-bold text-[#14532D]">
+                      <QrCode className="w-3.5 h-3.5 shrink-0" />
+                      <span>{lang === 'lo' ? 'ສະແກນ QR ສັ່ງອາຫານ & ຈອງໂຕະ' : 'Scan QR to Order & Reserve'}</span>
+                    </div>
+                    <div className="text-[10px] text-[#526056] mt-0.5">
+                      {lang === 'lo' ? 'ກົດເພື່ອຂະຫຍາຍ / ແຊລິ້ງ' : 'Tap to enlarge or copy link'}
+                    </div>
+                  </div>
+                </button>
+              </div>
+            )}
             <p className="text-[11px] lg:text-xs font-semibold uppercase tracking-wider text-emerald-200 truncate">
               {activeBranch
                 ? `${lang === 'lo' ? activeBranch.nameLo : activeBranch.name} · ${activeBranch.openHours || '07:00 - 22:00'}${activeBranch.phone ? ` · 📞 ${activeBranch.phone}` : ''}`

@@ -115,7 +115,9 @@ export function DashboardView() {
   }, [expenses, orders, selectedBranchId, settings.baseCurrency]);
 
   const branchRows = useMemo(() => {
-    return branches.map((b) => {
+    const visibleBranches =
+      selectedBranchId === 'all' ? branches : branches.filter((b) => b.id === selectedBranchId);
+    return visibleBranches.map((b) => {
       const bOrders = orders.filter((o) => o.branchId === b.id && o.status !== 'cancelled');
       const sales = bOrders.reduce(
         (s, o) => s + convertCurrency(o.netTotal, o.currency, settings.baseCurrency, o.exchangeRatesSnapshot),
@@ -136,7 +138,7 @@ export function DashboardView() {
         estNet: sales - cogs - exp,
       };
     });
-  }, [branches, expenses, orders, settings.baseCurrency]);
+  }, [branches, expenses, orders, selectedBranchId, settings.baseCurrency]);
 
   const lowStockItems = useMemo(() => {
     return ingredients.filter((ing) => {
@@ -1402,6 +1404,26 @@ export function DashboardView() {
                     </td>
                   </tr>
                 ))}
+                {selectedBranchId === 'all' && branchRows.length > 1 && (
+                  <tr className="bg-[#EAF7EE] border-t-2 border-[#7BB894] font-bold text-[#14532D]">
+                    <td className="px-4 py-3">{lang === 'lo' ? 'ລວມທຸກສາຂາ' : 'All Branches Total'}</td>
+                    <td className="px-4 py-3 text-right font-mono-num">
+                      {branchRows.reduce((s, r) => s + r.ordersCount, 0)}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono-num">
+                      {fmtDisp(branchRows.reduce((s, r) => s + r.sales, 0))}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono-num text-[#15803D]">
+                      {fmtDisp(branchRows.reduce((s, r) => s + r.received, 0))}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono-num text-amber-700">
+                      {fmtDisp(branchRows.reduce((s, r) => s + r.due, 0))}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono-num">
+                      {fmtDisp(branchRows.reduce((s, r) => s + r.estNet, 0))}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

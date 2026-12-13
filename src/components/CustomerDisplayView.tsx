@@ -433,13 +433,6 @@ export function CustomerDisplayView({
                     <span className="font-mono-num font-semibold">{formatMoney(liveState.subtotal, currency)}</span>
                   </div>
 
-                  {liveState.discountAmount > 0 && (
-                    <div className="flex items-center justify-between text-[#15803D] font-semibold">
-                      <span>{lang === 'lo' ? 'ສ່ວນຫຼຸດ' : 'Discount'}</span>
-                      <span className="font-mono-num">-{formatMoney(liveState.discountAmount, currency)}</span>
-                    </div>
-                  )}
-
                   {liveState.serviceChargeAmount > 0 && (
                     <div className="flex items-center justify-between">
                       <span className="text-[#526056]">{lang === 'lo' ? 'ຄ່າບໍລິການ' : 'Service Charge'}</span>
@@ -453,6 +446,13 @@ export function CustomerDisplayView({
                     <div className="flex items-center justify-between">
                       <span className="text-[#526056]">{lang === 'lo' ? 'ອາກອນ VAT' : 'VAT'}</span>
                       <span className="font-mono-num font-semibold">{formatMoney(liveState.taxAmount, currency)}</span>
+                    </div>
+                  )}
+
+                  {liveState.discountAmount > 0 && (
+                    <div className="flex items-center justify-between text-[#15803D] font-semibold">
+                      <span>{lang === 'lo' ? 'ສ່ວນຫຼຸດ' : 'Discount'}</span>
+                      <span className="font-mono-num">-{formatMoney(liveState.discountAmount, currency)}</span>
                     </div>
                   )}
                 </div>

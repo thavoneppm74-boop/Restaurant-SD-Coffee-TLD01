@@ -172,57 +172,67 @@ export function PrintModal() {
                 ))}
             </div>
 
-            <div className="space-y-1 text-[11px]">
-              <div className="flex justify-between">
-                <span>{lang === 'lo' ? 'ລວມຍ່ອຍ' : 'Subtotal'}</span>
-                <span>{formatMoney(printModal.order.subtotal, printModal.order.currency)}</span>
-              </div>
-              {printModal.order.discountAmount > 0 && (
-                <div className="flex justify-between">
-                  <span>
-                    {lang === 'lo' ? 'ສ່ວນຫຼຸດລວມ' : 'Total Discount'}
-                    {printModal.order.promotionName ? ` (${printModal.order.promotionName})` : ''}
-                  </span>
-                  <span>-{formatMoney(printModal.order.discountAmount, printModal.order.currency)}</span>
-                </div>
-              )}
-              {(printModal.order.promoDiscountAmount || 0) > 0 &&
-                printModal.order.promoDiscountAmount !== printModal.order.discountAmount && (
-                  <div className="flex justify-between text-[10px] text-neutral-600 pl-2">
-                    <span>
-                      {lang === 'lo' ? '• ໂປຣໂມຊັ້ນ' : '• Promo'}
-                      {printModal.order.promotionName ? ` (${printModal.order.promotionName})` : ''}
-                    </span>
-                    <span>-{formatMoney(printModal.order.promoDiscountAmount || 0, printModal.order.currency)}</span>
+            {(() => {
+              const ord = printModal.order!;
+              const promoDisc = ord.promoDiscountAmount || 0;
+              const manualDisc = Math.max(0, (ord.discountAmount || 0) - promoDisc);
+              const totalBeforeManual = ord.netTotal + manualDisc;
+              return (
+                <div className="space-y-1 text-[11px]">
+                  <div className="flex justify-between">
+                    <span>{lang === 'lo' ? 'ລວມຍ່ອຍ' : 'Subtotal'}</span>
+                    <span>{formatMoney(ord.subtotal, ord.currency)}</span>
                   </div>
-                )}
-              {printModal.order.serviceChargeAmount > 0 && (
-                <div className="flex justify-between">
-                  <span>{lang === 'lo' ? 'ຄ່າບໍລິການ' : 'Service Charge'}</span>
-                  <span>{formatMoney(printModal.order.serviceChargeAmount, printModal.order.currency)}</span>
+                  {promoDisc > 0 && (
+                    <div className="flex justify-between">
+                      <span>
+                        {lang === 'lo' ? 'ສ່ວນຫຼຸດໂປຣໂມຊັ້ນ' : 'Promo Discount'}
+                        {ord.promotionName ? ` (${ord.promotionName})` : ''}
+                      </span>
+                      <span>-{formatMoney(promoDisc, ord.currency)}</span>
+                    </div>
+                  )}
+                  {ord.serviceChargeAmount > 0 && (
+                    <div className="flex justify-between">
+                      <span>{lang === 'lo' ? 'ຄ່າບໍລິການ' : 'Service Charge'}</span>
+                      <span>{formatMoney(ord.serviceChargeAmount, ord.currency)}</span>
+                    </div>
+                  )}
+                  {ord.taxAmount > 0 && (
+                    <div className="flex justify-between">
+                      <span>{lang === 'lo' ? 'ອາກອນ VAT' : 'VAT / Tax'}</span>
+                      <span>{formatMoney(ord.taxAmount, ord.currency)}</span>
+                    </div>
+                  )}
+                  {manualDisc > 0 && (
+                    <>
+                      <div className="flex justify-between border-t border-dashed border-neutral-300 pt-1">
+                        <span>{lang === 'lo' ? 'ລວມຍອດສຸດທິ' : 'Total (Incl. Tax)'}</span>
+                        <span>{formatMoney(totalBeforeManual, ord.currency)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>{lang === 'lo' ? 'ສ່ວນຫຼຸດເພີ່ມເຕີມ' : 'Extra Discount'}</span>
+                        <span>-{formatMoney(manualDisc, ord.currency)}</span>
+                      </div>
+                    </>
+                  )}
+                  <div className="flex justify-between text-sm font-bold border-t border-neutral-400 pt-1">
+                    <span>{lang === 'lo' ? 'ຍອດຈ່າຍຈິງ' : 'Net Payable'}</span>
+                    <span>{formatMoney(ord.netTotal, ord.currency)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>{lang === 'lo' ? 'ຮັບເງິນແລ້ວ' : 'Paid'}</span>
+                    <span>{formatMoney(ord.paidAmount, ord.currency)}</span>
+                  </div>
+                  {ord.dueAmount > 0 && (
+                    <div className="flex justify-between font-bold">
+                      <span>{lang === 'lo' ? 'ຍອດຄ້າງ' : 'Balance Due'}</span>
+                      <span>{formatMoney(ord.dueAmount, ord.currency)}</span>
+                    </div>
+                  )}
                 </div>
-              )}
-              {printModal.order.taxAmount > 0 && (
-                <div className="flex justify-between">
-                  <span>{lang === 'lo' ? 'ອາກອນ VAT' : 'VAT / Tax'}</span>
-                  <span>{formatMoney(printModal.order.taxAmount, printModal.order.currency)}</span>
-                </div>
-              )}
-              <div className="flex justify-between text-sm font-bold border-t border-neutral-400 pt-1">
-                <span>{lang === 'lo' ? 'ຍອດສຸດທິ' : 'Net Total'}</span>
-                <span>{formatMoney(printModal.order.netTotal, printModal.order.currency)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>{lang === 'lo' ? 'ຮັບເງິນແລ້ວ' : 'Paid'}</span>
-                <span>{formatMoney(printModal.order.paidAmount, printModal.order.currency)}</span>
-              </div>
-              {printModal.order.dueAmount > 0 && (
-                <div className="flex justify-between font-bold">
-                  <span>{lang === 'lo' ? 'ຍອດຄ້າງ' : 'Balance Due'}</span>
-                  <span>{formatMoney(printModal.order.dueAmount, printModal.order.currency)}</span>
-                </div>
-              )}
-            </div>
+              );
+            })()}
 
             <div className="text-center border-t border-dashed border-neutral-400 pt-2 text-[10px]">
               {settings.receiptFooter}
