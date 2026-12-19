@@ -27,7 +27,7 @@ import { labelStation, labelTableName } from '../constants/i18n';
 import { useCafe } from '../context/CafeContext';
 import type { DisplayStationParam, KitchenStation } from '../types/cafe';
 import type { ShareScreenKey } from '../utils/displayLinks';
-import { playOrderReadySound } from '../utils/soundAlerts';
+import { playNewOrderSound, playOrderReadySound, unlockSoundAudio } from '../utils/soundAlerts';
 import {
   formatDateDMY,
   formatDateTime,
@@ -53,7 +53,8 @@ export function KdsView({
     lang,
     setLang,
     can,
-    branches,
+    accessibleBranches,
+    isSingleBranchRestricted,
     settings,
     selectedBranchId,
     setSelectedBranchId,
@@ -299,14 +300,14 @@ export function KdsView({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {branches.length > 1 && (
+            {!isSingleBranchRestricted && accessibleBranches.length > 1 && (
               <select
                 value={selectedBranchId}
                 onChange={(e) => setSelectedBranchId(e.target.value)}
                 className="h-8 px-2.5 rounded-lg bg-white/15 border border-white/25 text-white text-xs font-semibold [&>option]:text-[#1A241E]"
               >
                 <option value="all">{lang === 'lo' ? 'ທຸກສາຂາ' : 'All Branches'}</option>
-                {branches.map((b) => (
+                {accessibleBranches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {lang === 'lo' ? b.nameLo : b.name}
                   </option>
@@ -472,7 +473,15 @@ export function KdsView({
 
           <button
             type="button"
-            onClick={() => setSoundMuteNewOrder(!soundMuteNewOrder)}
+            onClick={() => {
+              const nextMuted = !soundMuteNewOrder;
+              setSoundMuteNewOrder(nextMuted);
+              if (!nextMuted) {
+                void unlockSoundAudio().then(() => {
+                  playNewOrderSound(lang, undefined, { force: true });
+                });
+              }
+            }}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
               soundMuteNewOrder
                 ? 'bg-white border-[#E5DFD3] text-[#526056]'
@@ -485,7 +494,15 @@ export function KdsView({
 
           <button
             type="button"
-            onClick={() => setSoundMuteReady(!soundMuteReady)}
+            onClick={() => {
+              const nextMuted = !soundMuteReady;
+              setSoundMuteReady(nextMuted);
+              if (!nextMuted) {
+                void unlockSoundAudio().then(() => {
+                  playOrderReadySound(lang, undefined, { force: true });
+                });
+              }
+            }}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
               soundMuteReady
                 ? 'bg-white border-[#E5DFD3] text-[#526056]'
@@ -498,12 +515,15 @@ export function KdsView({
 
           <button
             type="button"
-            onClick={() =>
-              playOrderReadySound(
-                lang,
-                lang === 'lo' ? 'ທົດສອບສຽງແຈ້ງເຕືອນຄົວ' : 'Kitchen alert sound test',
-              )
-            }
+            onClick={() => {
+              void unlockSoundAudio().then(() => {
+                playOrderReadySound(
+                  lang,
+                  lang === 'lo' ? 'ທົດສອບສຽງແຈ້ງເຕືອນຄົວ' : 'Kitchen alert sound test',
+                  { force: true },
+                );
+              });
+            }}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#1A241E] hover:bg-[#FAF7F2] cursor-pointer"
           >
             <Volume2 className="w-3.5 h-3.5 text-[#14532D]" />

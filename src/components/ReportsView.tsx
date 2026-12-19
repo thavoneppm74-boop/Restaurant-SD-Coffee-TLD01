@@ -5,16 +5,19 @@ import { useCafe } from '../context/CafeContext';
 import type { CurrencyCode } from '../types/cafe';
 import { convertCurrency, formatMoney, toLocalYMD } from '../utils/cafeMath';
 import { buildCsvContent, downloadCsvFile } from '../utils/csvHelper';
+import { computeConsolidatedToBuyAlerts, formatBaseUnitLabel, getCanonicalKeyForIngredient } from '../utils/inventoryAlerts';
 
 export function ReportsView() {
   const {
     lang,
     selectedBranchId,
-    branches,
+    accessibleBranches,
     orders,
     payments,
     expenses,
     ingredients,
+    recipes,
+    products,
     stockMovements,
     settings,
     uatCheckedIds,
@@ -118,7 +121,7 @@ export function ReportsView() {
     if (selectedBranchId !== 'all') return [];
     const fromMs = dateFrom ? Date.parse(dateFrom) : 0;
     const toMs = dateTo ? Date.parse(dateTo) + 86399999 : Infinity;
-    return branches.map((b) => {
+    return accessibleBranches.map((b) => {
       const bOrders = filteredOrders.filter((o) => o.branchId === b.id);
       let gross = 0;
       let manualDiscounts = 0;
@@ -159,7 +162,7 @@ export function ReportsView() {
         estNetProfit: netSales - cogs - exp,
       };
     });
-  }, [branches, dateFrom, dateTo, expenses, filteredOrders, selectedBranchId, settings.baseCurrency]);
+  }, [accessibleBranches, dateFrom, dateTo, expenses, filteredOrders, selectedBranchId, settings.baseCurrency]);
 
   const dailySummary = useMemo(() => {
     const dayOrders = orders.filter(
@@ -215,13 +218,19 @@ export function ReportsView() {
     };
   }, [dailyDate, expenses, lang, orders, selectedBranchId, settings.baseCurrency]);
 
-  const toBuyIngredients = useMemo(
+  const consolidatedAlerts = useMemo(
     () =>
-      ingredients
-        .filter((i) => !i.isArchived && (i.kitchenStatus === 'out' || i.kitchenStatus === 'low'))
-        .sort((a, b) => (a.kitchenStatus === b.kitchenStatus ? 0 : a.kitchenStatus === 'out' ? -1 : 1)),
-    [ingredients],
+      computeConsolidatedToBuyAlerts({
+        ingredients,
+        recipes,
+        products,
+        selectedBranchId,
+        branches: accessibleBranches,
+        orders,
+      }),
+    [accessibleBranches, ingredients, orders, products, recipes, selectedBranchId],
   );
+  const toBuyIngredients = consolidatedAlerts.toBuyIngredients;
 
   const exportCsv = () => {
     const header =
@@ -269,31 +278,56 @@ export function ReportsView() {
     const activeIngs = ingredients.filter((i) => !i.isArchived);
     const categoriesSet = Array.from(new Set(activeIngs.map((i) => i.category || 'Other')));
 
-    const rows = activeIngs
+    // Group active ingredients by canonical key so duplicate headings never appear twice
+    const groupedIngsMap = new Map<string, typeof activeIngs>();
+    for (const ing of activeIngs) {
+      const ck = getCanonicalKeyForIngredient(ing);
+      const list = groupedIngsMap.get(ck) || [];
+      list.push(ing);
+      groupedIngsMap.set(ck, list);
+    }
+
+    const rows = Array.from(groupedIngsMap.values())
+      .map((group) => group[0])
       .filter((ing) => matCatFilter === 'all' || (ing.category || 'Other') === matCatFilter)
       .map((ing) => {
-        const currentStock =
-          selectedBranchId === 'all'
-            ? branches.reduce((s, b) => s + (ing.branchStocks?.[b.id] ?? 0), 0)
-            : ing.branchStocks?.[selectedBranchId] ?? 0;
+        const ck = getCanonicalKeyForIngredient(ing);
+        const group = groupedIngsMap.get(ck) || [ing];
+        const groupIds = new Set(group.map((g) => g.id));
+
+        let currentStock = 0;
+        let minStock = 0;
+        let stockValue = 0;
+        let isOutFlag = false;
+        let isLowFlag = false;
+        for (const g of group) {
+          const st =
+            selectedBranchId === 'all'
+              ? accessibleBranches.reduce((s, b) => s + (g.branchStocks?.[b.id] ?? 0), 0)
+              : g.branchStocks?.[selectedBranchId] ?? 0;
+          currentStock += st;
+          stockValue += st * (g.wacCostPerBaseUnit || 0);
+          const gMin =
+            selectedBranchId === 'all' ? (g.minStock || 0) * Math.max(1, accessibleBranches.length) : g.minStock || 0;
+          minStock = Math.max(minStock, gMin);
+          if (g.kitchenStatus === 'out') isOutFlag = true;
+          if (g.kitchenStatus === 'low') isLowFlag = true;
+        }
 
         let usedQty = 0;
         let receivedQty = 0;
         for (const mv of filteredMoves) {
-          if (mv.ingredientId !== ing.id) continue;
+          if (!groupIds.has(mv.ingredientId)) continue;
           if (mv.type === 'sale_deduct' || mv.type === 'issue' || mv.type === 'spoilage') {
             usedQty += Math.abs(mv.qtyBase);
           } else if (mv.type === 'receive') {
             receivedQty += Math.abs(mv.qtyBase);
           }
         }
-        const minStock =
-          selectedBranchId === 'all' ? (ing.minStock || 0) * Math.max(1, branches.length) : ing.minStock || 0;
         const neededToBuy = Math.max(0, minStock - currentStock);
         const estRestockCost = neededToBuy * (ing.wacCostPerBaseUnit || 0);
-        const stockValue = currentStock * (ing.wacCostPerBaseUnit || 0);
-        const isOut = currentStock <= 0 || ing.kitchenStatus === 'out';
-        const isLow = !isOut && (currentStock <= minStock || ing.kitchenStatus === 'low');
+        const isOut = currentStock <= 0 || isOutFlag;
+        const isLow = !isOut && (currentStock <= minStock || isLowFlag);
 
         return {
           ing,
@@ -329,7 +363,7 @@ export function ReportsView() {
       totalRestockCost,
       lowOrOutCount,
     };
-  }, [branches, dateFrom, dateTo, ingredients, matCatFilter, selectedBranchId, stockMovements]);
+  }, [accessibleBranches, dateFrom, dateTo, ingredients, matCatFilter, selectedBranchId, stockMovements]);
 
   const exportMaterialsCsv = () => {
     const headers = [
@@ -520,29 +554,63 @@ export function ReportsView() {
 
               <div className="border border-[#E5DFD3] rounded-lg p-3 space-y-1.5">
                 <div className="font-bold text-[#1A241E]">
-                  {lang === 'lo' ? `ລາຍການວັດຖຸດິບໝົດ / ໃກ້ໝົດ (${toBuyIngredients.length})` : `To-Buy Checklist (${toBuyIngredients.length})`}
+                  {lang === 'lo'
+                    ? `ລາຍການວັດຖຸດິບໝົດ / ຮອດຂັ້ນຕ່ຳ (${consolidatedAlerts.totalAlertCount})`
+                    : `To-Buy Checklist (${consolidatedAlerts.totalAlertCount})`}
                 </div>
-                {toBuyIngredients.length === 0 ? (
+                {consolidatedAlerts.totalAlertCount === 0 ? (
                   <div className="flex items-center gap-1.5 text-[#15803D]">
                     <CheckCircle2 className="w-4 h-4" />
                     <span>{lang === 'lo' ? 'ວັດຖຸດິບທຸກລາຍການພ້ອມໃຊ້.' : 'All kitchen ingredients stocked.'}</span>
                   </div>
                 ) : (
-                  <div className="max-h-36 overflow-y-auto divide-y divide-[#E5DFD3]">
-                    {toBuyIngredients.map((ing) => (
-                      <div key={ing.id} className="flex justify-between py-1 items-center">
-                        <span>{lang === 'lo' ? ing.nameLo : ing.name}</span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded font-semibold ${
-                            ing.kitchenStatus === 'out'
-                              ? 'bg-red-50 text-red-700 border border-red-200'
-                              : 'bg-amber-50 text-amber-800 border border-amber-200'
-                          }`}
-                        >
-                          {ing.kitchenStatus === 'out' ? (lang === 'lo' ? 'ໝົດ · ຊື້ມື້ອື່ນ' : 'Out') : lang === 'lo' ? 'ໃກ້ໝົດ' : 'Low'}
-                        </span>
-                      </div>
-                    ))}
+                  <div className="max-h-40 overflow-y-auto divide-y divide-[#E5DFD3]">
+                    {toBuyIngredients.map((item) => {
+                      const ing = item.ingredient;
+                      const unitLabel = formatBaseUnitLabel(ing.baseUnit, lang, `${ing.nameLo} ${ing.name}`);
+                      return (
+                        <div key={item.canonicalKey} className="flex justify-between py-1 items-center gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate font-medium">{lang === 'lo' ? ing.nameLo : ing.name}</div>
+                            <div className="text-[10px] text-[#526056] font-mono-num">
+                              {item.onHand.toLocaleString()}/{Math.ceil(item.dailyTargetBase).toLocaleString()} {unitLabel}
+                              {item.menuCount > 0 ? ` · ${item.menuCount} ${lang === 'lo' ? 'ເມນູ' : 'menus'}` : ''}
+                            </div>
+                          </div>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-semibold font-mono-num shrink-0 ${
+                              item.isOut
+                                ? 'bg-red-50 text-red-700 border border-red-200'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200'
+                            }`}
+                          >
+                            {lang === 'lo'
+                              ? `ຊື້ +${item.toBuyBase.toLocaleString()} ${unitLabel}`
+                              : `Buy +${item.toBuyBase.toLocaleString()} ${unitLabel}`}
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {consolidatedAlerts.unlinkedRecipeIngredients.map((u) => {
+                      const unitLabel = formatBaseUnitLabel(u.baseUnit, lang, `${u.displayNameLo} ${u.displayNameEn}`);
+                      return (
+                        <div key={u.canonicalKey} className="flex justify-between py-1 items-center gap-2 bg-rose-50/40 px-1 rounded">
+                          <div className="min-w-0">
+                            <div className="truncate font-medium">{lang === 'lo' ? u.displayNameLo : u.displayNameEn}</div>
+                            <div className="text-[10px] text-[#526056] font-mono-num">
+                              {lang === 'lo'
+                                ? `ຕ້ອງການ/ມື້ ${Math.ceil(u.dailyTargetBase).toLocaleString()} ${unitLabel} · ${u.menuCount} ເມນູ`
+                                : `Daily ${Math.ceil(u.dailyTargetBase).toLocaleString()} ${unitLabel} · ${u.menuCount} menus`}
+                            </div>
+                          </div>
+                          <span className="px-1.5 py-0.5 rounded font-semibold font-mono-num shrink-0 bg-red-50 text-red-700 border border-red-200">
+                            {lang === 'lo'
+                              ? `ຊື້ +${u.toBuyBase.toLocaleString()} ${unitLabel}`
+                              : `Buy +${u.toBuyBase.toLocaleString()} ${unitLabel}`}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -1,9 +1,10 @@
 interface BrandLogoProps {
   size?: 'sm' | 'md' | 'lg';
+  bare?: boolean;
   className?: string;
 }
 
-export function BrandLogo({ size = 'md', className = '' }: BrandLogoProps) {
+export function BrandLogo({ size = 'md', bare = false, className = '' }: BrandLogoProps) {
   const boxCls =
     size === 'sm'
       ? 'w-8 h-8 rounded-lg'
@@ -13,14 +14,30 @@ export function BrandLogo({ size = 'md', className = '' }: BrandLogoProps) {
 
   return (
     <div
-      className={`${boxCls} bg-[#14532D] text-white flex items-center justify-center shrink-0 shadow-xs ${className}`}
+      className={
+        bare
+          ? `flex items-center justify-center shrink-0 text-white ${className}`
+          : `${boxCls} bg-[#14532D] text-white flex items-center justify-center shrink-0 shadow-xs ${className}`
+      }
       aria-hidden="true"
     >
       <svg
         viewBox="0 0 40 40"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
-        className={size === 'sm' ? 'w-5 h-5' : size === 'lg' ? 'w-7 h-7' : 'w-6 h-6'}
+        className={
+          bare
+            ? size === 'sm'
+              ? 'w-7 h-7'
+              : size === 'lg'
+                ? 'w-11 h-11'
+                : 'w-9 h-9'
+            : size === 'sm'
+              ? 'w-5 h-5'
+              : size === 'lg'
+                ? 'w-7 h-7'
+                : 'w-6 h-6'
+        }
       >
         {/* Restaurant Bowl / Plate (Left & Bottom) */}
         <path
@@ -66,7 +83,7 @@ export function BrandLogo({ size = 'md', className = '' }: BrandLogoProps) {
         />
         <path
           d="M21.5 16.5H32.5V24.5C32.5 27.6 30 30 27 30C24 30 21.5 27.6 21.5 24.5V16.5Z"
-          fill="#14532D"
+          fill={bare ? 'none' : '#14532D'}
           stroke="currentColor"
           strokeWidth="2.1"
           strokeLinejoin="round"

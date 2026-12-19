@@ -172,6 +172,7 @@ export const DEFAULT_BUSINESS_SETTINGS: Omit<BusinessSettings, 'id' | 'updatedBy
   posAutoHideSeconds: 0,
   managerPin: '',
   soundAlerts: {
+    onlineOrderEnabled: true,
     newOrderEnabled: true,
     readyOrderEnabled: true,
   },

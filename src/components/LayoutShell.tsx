@@ -1,27 +1,28 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
   BarChart3,
   Bell,
-  BellOff,
   BookOpenCheck,
   Boxes,
+  CheckCircle2,
   ChefHat,
+  Columns3,
   ExternalLink,
   Globe,
   LayoutDashboard,
+  LayoutGrid,
   LogOut,
   Monitor,
   RefreshCw,
   Settings,
   ShoppingBag,
+  ShoppingCart,
   Truck,
   Users,
   Utensils,
   UtensilsCrossed,
-  Volume2,
-  VolumeX,
   Wallet,
   X,
 } from 'lucide-react';
@@ -29,6 +30,8 @@ import { NAV_ITEMS, ROLE_LABELS } from '../constants/i18n';
 import { useCafe } from '../context/CafeContext';
 import type { CurrencyCode, ModuleKey } from '../types/cafe';
 import { BrandLogo } from './BrandLogo';
+import { SoundControlButton } from './SoundControlButton';
+import { computeConsolidatedToBuyAlerts, formatBaseUnitLabel } from '../utils/inventoryAlerts';
 
 const NAV_COLLAPSED_KEY = 'sabaibistro_nav_collapsed_v1';
 
@@ -104,10 +107,13 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
     setDisplayCurrency,
     activeView,
     setActiveView,
-    setAppSurface,
+    openLauncher,
+    isLauncherOpen,
+    setModuleUnsaved,
     selectedBranchId,
     setSelectedBranchId,
-    branches,
+    accessibleBranches,
+    isSingleBranchRestricted,
     firebaseUser,
     userProfile,
     isOwner,
@@ -123,17 +129,146 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
     tables,
     quotaExceededError,
     dismissQuotaError,
-    soundMuteNewOrder,
-    setSoundMuteNewOrder,
-    soundMuteReady,
-    setSoundMuteReady,
     openScreenModal,
+    openThreeSplitScreens,
     detachedScreen,
+    detachedScreens,
     toast,
+    ingredients,
+    recipes,
+    products,
+    orders,
+    consolidateAllSharedIngredients,
+    openInventoryToBuy,
+    openPurchasingAutoFill,
   } = useCafe();
 
   const [avatarLoadError, setAvatarLoadError] = useState(false);
+  const [bellOpen, setBellOpen] = useState(false);
+  const [consolidatingBell, setConsolidatingBell] = useState(false);
+  const bellButtonRef = useRef<HTMLButtonElement | null>(null);
+  const bellPopoverRef = useRef<HTMLDivElement | null>(null);
   const headerScrollRef = useRef<HTMLDivElement | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const activeViewRef = useRef<ModuleKey>(activeView);
+  const langRef = useRef(lang);
+  const formDirtyModulesRef = useRef<Set<ModuleKey>>(new Set());
+
+  useEffect(() => {
+    activeViewRef.current = activeView;
+  }, [activeView]);
+
+  useEffect(() => {
+    langRef.current = lang;
+  }, [lang]);
+
+  useEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+
+    const syncDialogDirty = () => {
+      const mod = activeViewRef.current;
+      if (mod === 'pos' || mod === 'recipes') return;
+      const hasOpenDialog = Boolean(el.querySelector('[role="dialog"]'));
+      if (hasOpenDialog) {
+        setModuleUnsaved(
+          mod,
+          langRef.current === 'lo' ? 'ກຳລັງປ້ອນຂໍ້ມູນຍັງບໍ່ທັນບັນທຶກ' : 'Open form in progress',
+        );
+      } else if (!formDirtyModulesRef.current.has(mod)) {
+        setModuleUnsaved(mod, null);
+      }
+    };
+
+    const onInputOrChange = (ev: Event) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target) return;
+      const mod = activeViewRef.current;
+      if (mod === 'pos' || mod === 'recipes') return;
+      if (target.closest('[data-no-dirty="true"]')) return;
+      if (target instanceof HTMLInputElement && target.type === 'search') return;
+      const insideFormOrDialog = Boolean(target.closest('form, [role="dialog"]'));
+      if (!insideFormOrDialog) return;
+      if (target.closest('form') && !target.closest('[role="dialog"]')) {
+        formDirtyModulesRef.current.add(mod);
+      }
+      setModuleUnsaved(
+        mod,
+        langRef.current === 'lo' ? 'ກຳລັງປ້ອນຂໍ້ມູນຍັງບໍ່ທັນບັນທຶກ' : 'Form input not yet saved',
+      );
+    };
+
+    const onSubmit = (ev: Event) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target) return;
+      const mod = activeViewRef.current;
+      formDirtyModulesRef.current.delete(mod);
+      if (mod !== 'pos' && mod !== 'recipes') {
+        setModuleUnsaved(mod, null);
+      }
+    };
+
+    const onBeforeLauncherOpen = () => {
+      syncDialogDirty();
+    };
+
+    el.addEventListener('input', onInputOrChange, true);
+    el.addEventListener('change', onInputOrChange, true);
+    el.addEventListener('submit', onSubmit, true);
+    window.addEventListener('launcher:before-open', onBeforeLauncherOpen);
+
+    return () => {
+      el.removeEventListener('input', onInputOrChange, true);
+      el.removeEventListener('change', onInputOrChange, true);
+      el.removeEventListener('submit', onSubmit, true);
+      window.removeEventListener('launcher:before-open', onBeforeLauncherOpen);
+    };
+  }, [setModuleUnsaved]);
+
+  useEffect(() => {
+    if (!isLauncherOpen && activeView !== 'pos' && activeView !== 'recipes') {
+      const el = mainRef.current;
+      if (el && !el.querySelector('[role="dialog"]') && !formDirtyModulesRef.current.has(activeView)) {
+        setModuleUnsaved(activeView, null);
+      }
+    }
+  }, [activeView, isLauncherOpen, setModuleUnsaved]);
+
+  const stockAlerts = useMemo(
+    () =>
+      computeConsolidatedToBuyAlerts({
+        ingredients,
+        recipes,
+        products,
+        selectedBranchId,
+        branches: accessibleBranches,
+        orders,
+      }),
+    [accessibleBranches, ingredients, orders, products, recipes, selectedBranchId],
+  );
+
+  useEffect(() => {
+    if (!bellOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        bellPopoverRef.current?.contains(target) ||
+        bellButtonRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setBellOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBellOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [bellOpen]);
   const [navCollapsed, setNavCollapsed] = useState<boolean>(() => {
     if (isCompactDeviceViewport()) {
       return true;
@@ -219,14 +354,14 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
   const CurrentHeaderIcon = currentNav ? NAV_ICON_MAP[currentNav.key] : LayoutDashboard;
   const storeTitle = lang === 'lo' ? settings.businessNameLo || settings.businessName : settings.businessName;
   const currentBranchName =
-    selectedBranchId === 'all'
+    selectedBranchId === 'all' && !isSingleBranchRestricted
       ? lang === 'lo'
         ? 'ທຸກສາຂາ'
         : 'All Branches'
-      : branches.find((b) => b.id === selectedBranchId)?.[lang === 'lo' ? 'nameLo' : 'name'] || '';
+      : accessibleBranches.find((b) => b.id === selectedBranchId)?.[lang === 'lo' ? 'nameLo' : 'name'] || '';
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-gradient-to-br from-[#FBF9F4] via-[#F4F9F5] to-[#EFECE4] text-[#1A241E] flex">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-gradient-to-br from-[#FFF6E8] via-[#EDF7F0] to-[#F5E8D5] text-[#1A241E] flex">
       {/* Compact Phone/Tablet Backdrop when Sidebar Drawer is Open */}
       {!navCollapsed && (
         <div
@@ -315,17 +450,8 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          <div className="p-3 border-t border-[#E5DFD3] space-y-2 bg-[#F4F9F5] shrink-0">
-            <button
-              type="button"
-              onClick={() => setAppSurface('online_store')}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-[#C7DFCE] bg-white text-[13px] lg:text-xs font-semibold text-[#14532D] hover:bg-[#EAF7EE] cursor-pointer shadow-xs whitespace-nowrap"
-            >
-              <Globe className="w-4 h-4 lg:w-3.5 lg:h-3.5 text-[#14532D] shrink-0" />
-              <span className="truncate">{lang === 'lo' ? 'ໜ້າເວັບເພດຮ້ານ / ສັ່ງອອນລາຍ' : 'Restaurant Webpage'}</span>
-            </button>
-
-            <div className="pt-2 border-t border-[#E5DFD3] flex items-center justify-between gap-2">
+          <div className="p-3 border-t border-[#E5DFD3] bg-[#F4F9F5] shrink-0">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 {userPhotoUrl ? (
                   <img
@@ -415,17 +541,43 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                 </div>
               )}
 
-              {navCollapsed && (
+              <div className="ml-auto flex items-center gap-1.5 shrink-0">
+
+              {offlineQueue.length > 0 && isOnline && (
                 <button
                   type="button"
-                  onClick={() => setAppSurface('online_store')}
-                  title={lang === 'lo' ? 'ໜ້າເວັບເພດຮ້ານ' : 'Restaurant Webpage'}
-                  className="inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 rounded-xl border border-[#C7DFCE] bg-gradient-to-r from-[#F4FBF6] to-[#E8F5EC] text-xs font-semibold text-[#14532D] hover:from-[#EAF7EE] hover:to-[#DCF0E2] cursor-pointer whitespace-nowrap shrink-0"
+                  onClick={() => void syncOfflineQueue()}
+                  className="inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 text-white text-xs font-semibold hover:from-amber-700 hover:to-amber-600 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Globe className="w-3.5 h-3.5" />
-                  <span>{lang === 'lo' ? 'ເວັບຮ້ານ' : 'Webpage'}</span>
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{lang === 'lo' ? `ຊິ້ງ (${offlineQueue.length})` : `Sync (${offlineQueue.length})`}</span>
                 </button>
               )}
+
+              {!isSingleBranchRestricted && accessibleBranches.length > 0 && (
+                <select
+                  value={selectedBranchId}
+                  onChange={(e) => setSelectedBranchId(e.target.value)}
+                  className="h-8 sm:h-9 px-2.5 rounded-xl border border-[#DFD8CA] bg-gradient-to-b from-white to-[#F7F4EC] text-xs font-semibold text-[#1A241E] focus:outline-none focus:border-[#14532D] cursor-pointer shrink-0"
+                >
+                  <option value="all">{lang === 'lo' ? 'ທຸກສາຂາ' : 'All Branches'}</option>
+                  {accessibleBranches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {lang === 'lo' ? b.nameLo : b.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                type="button"
+                onClick={openLauncher}
+                title={lang === 'lo' ? 'ກັບໄປໜ້າຫຼັກ (ບັອກເມນູ)' : 'Back to Home Launcher'}
+                className="inline-flex items-center gap-1.5 h-8 sm:h-9 px-3 rounded-xl bg-gradient-to-r from-[#C2410C] to-[#EA580C] hover:from-[#9A3412] hover:to-[#C2410C] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0 shadow-xs transition-all"
+              >
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'lo' ? 'ໜ້າຫຼັກ' : 'Home'}</span>
+              </button>
 
               <button
                 type="button"
@@ -448,35 +600,76 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                 )}
               </button>
 
-              <div className="ml-auto flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void openThreeSplitScreens()}
+                title={
+                  lang === 'lo'
+                    ? 'ເປີດຈໍແຍກພ້ອມກັນ 3 ຈໍ: ຈໍບິນລູກຄ້າ, ຈໍເງິນໂອນເຂົ້າທະນາຄານ ແລະ ຈໍເມນູອາຫານ'
+                    : 'Open 3 Split Screens simultaneously: Customer Bill, Bank Transfers & Menu Board'
+                }
+                className={`h-8 sm:h-9 px-2.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all ${
+                  detachedScreens.length >= 2
+                    ? 'border-[#0284C7] bg-[#E0F2FE] text-[#0369A1] ring-1 ring-[#0284C7]/30'
+                    : 'border-sky-200 bg-sky-50/90 text-[#0369A1] hover:bg-sky-100'
+                }`}
+              >
+                <Columns3 className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'lo' ? 'ເປີດຈໍແຍກ (3 ຈໍ)' : 'Split 3 Screens'}</span>
+                {detachedScreens.length >= 2 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#0284C7] text-white text-[10px] font-mono-num">
+                    {detachedScreens.length}
+                  </span>
+                )}
+              </button>
 
-              {offlineQueue.length > 0 && isOnline && (
-                <button
-                  type="button"
-                  onClick={() => void syncOfflineQueue()}
-                  className="inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 text-white text-xs font-semibold hover:from-amber-700 hover:to-amber-600 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>{lang === 'lo' ? `ຊິ້ງ (${offlineQueue.length})` : `Sync (${offlineQueue.length})`}</span>
-                </button>
-              )}
+              {/* Stock Minimum Alert Bell */}
+              <button
+                ref={bellButtonRef}
+                type="button"
+                onClick={() => setBellOpen((prev) => !prev)}
+                title={
+                  lang === 'lo'
+                    ? stockAlerts.totalAlertCount > 0
+                      ? `ແຈ້ງເຕືອນວັດຖຸດິບຮອດຂັ້ນຕ່ຳ / ຕ້ອງຊື້ ${stockAlerts.totalAlertCount} ລາຍການ`
+                      : 'ແຈ້ງເຕືອນສາງວັດຖຸດິບ (ພ້ອມໃຊ້ທຸກລາຍການ)'
+                    : stockAlerts.totalAlertCount > 0
+                      ? `Stock Minimum / To-Buy Alerts (${stockAlerts.totalAlertCount})`
+                      : 'Stock Alerts (All stocked)'
+                }
+                aria-expanded={bellOpen}
+                className={`relative h-8 sm:h-9 px-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-all ${
+                  stockAlerts.totalAlertCount > 0
+                    ? stockAlerts.outCount > 0
+                      ? 'border-red-300 bg-gradient-to-r from-red-50 to-rose-50 text-red-700 hover:bg-red-100/70'
+                      : 'border-amber-300 bg-gradient-to-r from-amber-50 to-orange-50 text-amber-800 hover:bg-amber-100/70'
+                    : 'border-[#DFD8CA] bg-white text-[#526056] hover:border-[#14532D]'
+                }`}
+              >
+                <Bell
+                  className={`w-4 h-4 shrink-0 ${stockAlerts.totalAlertCount > 0 ? 'animate-pulse' : ''}`}
+                />
+                {stockAlerts.totalAlertCount > 0 && (
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold text-white ${
+                      stockAlerts.outCount > 0 ? 'bg-red-600' : 'bg-amber-600'
+                    }`}
+                  >
+                    {stockAlerts.totalAlertCount}
+                  </span>
+                )}
+                <span className="hidden md:inline">
+                  {stockAlerts.totalAlertCount > 0
+                    ? lang === 'lo'
+                      ? `ຕ້ອງຊື້ (${stockAlerts.totalAlertCount})`
+                      : `Alerts (${stockAlerts.totalAlertCount})`
+                    : lang === 'lo'
+                      ? 'ແຈ້ງເຕືອນ'
+                      : 'Alerts'}
+                </span>
+              </button>
 
-              {(isOwner || userProfile?.branchId === 'all') && branches.length > 0 && (
-                <select
-                  value={selectedBranchId}
-                  onChange={(e) => setSelectedBranchId(e.target.value)}
-                  className="h-8 sm:h-9 px-2.5 rounded-xl border border-[#DFD8CA] bg-gradient-to-b from-white to-[#F7F4EC] text-xs font-semibold text-[#1A241E] focus:outline-none focus:border-[#14532D] cursor-pointer shrink-0"
-                >
-                  <option value="all">{lang === 'lo' ? 'ທຸກສາຂາ' : 'All Branches'}</option>
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {lang === 'lo' ? b.nameLo : b.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              {/* Currency Dropdown in front of Bell */}
+              {/* Currency Dropdown */}
               <select
                 value={displayCurrency}
                 onChange={(e) => setDisplayCurrency(e.target.value as CurrencyCode)}
@@ -488,49 +681,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                 <option value="USD">{lang === 'lo' ? 'ບາດ/ໂດລາ ($)' : 'USD ($)'}</option>
               </select>
 
-              <button
-                type="button"
-                onClick={() => setSoundMuteNewOrder(!soundMuteNewOrder)}
-                title={
-                  lang === 'lo'
-                    ? soundMuteNewOrder
-                      ? 'ປິດສຽງແຈ້ງເຕືອນອໍເດີເຂົ້າ (ກົດເພື່ອເປີດ)'
-                      : 'ເປີດສຽງແຈ້ງເຕືອນອໍເດີເຂົ້າ (ກົດເພື່ອປິດ)'
-                    : soundMuteNewOrder
-                      ? 'New order sound muted (click to unmute)'
-                      : 'New order sound on (click to mute)'
-                }
-                className={`h-8 sm:h-9 px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                  soundMuteNewOrder
-                    ? 'border-[#DFD8CA] bg-white text-[#526056]'
-                    : 'border-[#AED8BC] bg-[#EAF7EE] text-[#14532D]'
-                }`}
-              >
-                {soundMuteNewOrder ? <BellOff className="w-3.5 h-3.5 shrink-0" /> : <Bell className="w-3.5 h-3.5 shrink-0" />}
-                <span className="hidden xl:inline">{lang === 'lo' ? 'ສຽງອໍເດີ' : 'Order'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSoundMuteReady(!soundMuteReady)}
-                title={
-                  lang === 'lo'
-                    ? soundMuteReady
-                      ? 'ປິດສຽງແຈ້ງເມນູພ້ອມເສີບ (ກົດເພື່ອເປີດ)'
-                      : 'ເປີດສຽງແຈ້ງເມນູພ້ອມເສີບ (ກົດເພື່ອປິດ)'
-                    : soundMuteReady
-                      ? 'Ready bell muted (click to unmute)'
-                      : 'Ready bell on (click to mute)'
-                }
-                className={`h-8 sm:h-9 px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                  soundMuteReady
-                    ? 'border-[#DFD8CA] bg-white text-[#526056]'
-                    : 'border-amber-300 bg-amber-50 text-amber-800'
-                }`}
-              >
-                {soundMuteReady ? <VolumeX className="w-3.5 h-3.5 shrink-0" /> : <Volume2 className="w-3.5 h-3.5 shrink-0" />}
-                <span className="hidden xl:inline">{lang === 'lo' ? 'ພ້ອມເສີບ' : 'Ready'}</span>
-              </button>
+              <SoundControlButton variant="shell" />
 
               {/* Side-by-side Language Buttons (ລາວ | EN) */}
               <div className="inline-flex items-center h-8 sm:h-9 p-0.5 rounded-xl border border-[#DFD8CA] bg-gradient-to-b from-white to-[#F7F4EC] shrink-0">
@@ -557,6 +708,203 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
         </header>
+
+        {/* Bell Stock Alert Popover */}
+        {bellOpen && (
+          <div
+            ref={bellPopoverRef}
+            className="fixed top-14 right-3 sm:right-6 z-[95] w-[min(94vw,440px)] bg-white border border-[#DFD8CA] rounded-2xl shadow-2xl overflow-hidden no-print"
+          >
+            <div className="px-4 py-3 bg-gradient-to-r from-[#FAF7F2] to-[#F1F6F2] border-b border-[#E5DFD3] flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[#1A241E] flex items-center gap-1.5">
+                  <Bell className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    {lang === 'lo'
+                      ? `ແຈ້ງເຕືອນວັດຖຸດິບຮອດຂັ້ນຕ່ຳ / ຕ້ອງຊື້ (${stockAlerts.totalAlertCount})`
+                      : `Min-Stock & To-Buy Alerts (${stockAlerts.totalAlertCount})`}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#526056] mt-0.5">
+                  {lang === 'lo'
+                    ? 'ລວມຍອດໃຊ້ຈາກທຸກເມນູເຂົ້າເປັນລາຍການດຽວ ເພື່ອສັ່ງຊື້ເຂົ້າສາງຕາມຂັ້ນຕ່ຳ'
+                    : 'Consolidated across all menus per shared raw material'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBellOpen(false)}
+                className="p-1 rounded-lg text-[#526056] hover:bg-[#E5DFD3]/60 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="max-h-[58vh] overflow-y-auto divide-y divide-[#E5DFD3]">
+              {stockAlerts.totalAlertCount === 0 ? (
+                <div className="px-4 py-8 text-center text-xs text-[#15803D] space-y-1">
+                  <CheckCircle2 className="w-7 h-7 mx-auto text-[#15803D]" />
+                  <div className="font-bold">
+                    {lang === 'lo' ? 'ວັດຖຸດິບທຸກລາຍການຍັງສູງກວ່າຂັ້ນຕ່ຳ' : 'All ingredients are above minimum stock'}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {stockAlerts.toBuyIngredients.map((item) => {
+                    const ing = item.ingredient;
+                    const unitLabel = formatBaseUnitLabel(ing.baseUnit, lang, `${ing.nameLo} ${ing.name}`);
+                    const menuPreview = item.usedInMenus
+                      .slice(0, 3)
+                      .map((m) => (lang === 'lo' ? m.productNameLo : m.productName))
+                      .join(', ');
+                    return (
+                      <div key={item.canonicalKey} className="px-4 py-3 space-y-1.5 hover:bg-[#FAF7F2]/70">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#1A241E] truncate">
+                              {lang === 'lo' ? ing.nameLo : ing.name}
+                            </div>
+                            <div className="text-[11px] text-[#526056] font-mono-num">
+                              {lang === 'lo' ? 'ຄົງເຫຼືອ:' : 'On hand:'}{' '}
+                              <span className={item.isOut ? 'text-red-700 font-bold' : 'text-amber-700 font-bold'}>
+                                {item.onHand.toLocaleString()} {unitLabel}
+                              </span>{' '}
+                              · {lang === 'lo' ? 'ຕ້ອງການ/ມື້:' : 'Daily:'}{' '}
+                              {Math.ceil(item.dailyTargetBase).toLocaleString()} {unitLabel}
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                              item.isOut
+                                ? 'bg-red-100 text-red-800 border border-red-200'
+                                : 'bg-amber-100 text-amber-800 border border-amber-200'
+                            }`}
+                          >
+                            {item.isOut
+                              ? lang === 'lo'
+                                ? 'ໝົດ · ຕ້ອງຊື້'
+                                : 'OUT · BUY'
+                              : lang === 'lo'
+                                ? 'ຮອດຂັ້ນຕ່ຳ'
+                                : 'LOW ≤ MIN'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="text-[#14532D] font-medium">
+                            {item.menuCount > 0
+                              ? lang === 'lo'
+                                ? `ລວມ ${item.menuCount} ເມນູ · ${item.totalPerRoundQtyBase.toLocaleString()} ${unitLabel}/ຮອບ`
+                                : `${item.menuCount} menus · ${item.totalPerRoundQtyBase.toLocaleString()} ${unitLabel}/round`
+                              : lang === 'lo'
+                                ? 'ວັດຖຸດິບໃນສາງ'
+                                : 'Inventory stock item'}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-[#14532D] font-mono-num font-bold border border-emerald-200">
+                            {lang === 'lo'
+                              ? `ຕ້ອງຊື້ +${item.toBuyBase.toLocaleString()} ${unitLabel}${ing.conversionFactor > 1 ? ` (≈ ${item.recommendedOrderQtyPurchase} ${ing.purchaseUnit})` : ''}`
+                              : `Buy +${item.toBuyBase.toLocaleString()} ${unitLabel}${ing.conversionFactor > 1 ? ` (≈ ${item.recommendedOrderQtyPurchase} ${ing.purchaseUnit})` : ''}`}
+                          </span>
+                        </div>
+                        {menuPreview && (
+                          <div className="text-[10px] text-[#526056] truncate">
+                            {lang === 'lo' ? 'ເມນູທີ່ໃຊ້:' : 'Used in:'} {menuPreview}
+                            {item.menuCount > 3 ? ` +${item.menuCount - 3}` : ''}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {stockAlerts.unlinkedRecipeIngredients.map((u) => {
+                    const unitLabel = formatBaseUnitLabel(u.baseUnit, lang, `${u.displayNameLo} ${u.displayNameEn}`);
+                    return (
+                      <div key={u.canonicalKey} className="px-4 py-2.5 bg-rose-50/40 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-xs font-bold text-[#1A241E] truncate">
+                            {lang === 'lo' ? u.displayNameLo : u.displayNameEn}
+                          </div>
+                          <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-bold font-mono-num shrink-0">
+                            {lang === 'lo'
+                              ? `ຕ້ອງຊື້ +${u.toBuyBase.toLocaleString()} ${unitLabel}`
+                              : `Buy +${u.toBuyBase.toLocaleString()} ${unitLabel}`}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#526056]">
+                          <span>
+                            {lang === 'lo'
+                              ? `ລວມ ${u.menuCount} ເມນູ · ຕ້ອງການ/ມື້ ${Math.ceil(u.dailyTargetBase).toLocaleString()} ${unitLabel}`
+                              : `${u.menuCount} menus · Daily need ${Math.ceil(u.dailyTargetBase).toLocaleString()} ${unitLabel}`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBellOpen(false);
+                              setActiveView('recipes');
+                            }}
+                            className="text-[11px] font-bold text-[#14532D] hover:underline cursor-pointer"
+                          >
+                            {lang === 'lo' ? 'ເບິ່ງສູດ' : 'Recipes'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+
+            {stockAlerts.totalAlertCount > 0 && (
+              <div className="px-4 py-2.5 bg-[#FAF7F2] border-t border-[#E5DFD3] space-y-2">
+                {(stockAlerts.unlinkedRecipeIngredients.length > 0 || stockAlerts.duplicateGroups.length > 0) && (
+                  <button
+                    type="button"
+                    disabled={consolidatingBell}
+                    onClick={async () => {
+                      setConsolidatingBell(true);
+                      try {
+                        await consolidateAllSharedIngredients();
+                      } finally {
+                        setConsolidatingBell(false);
+                      }
+                    }}
+                    className="w-full h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {consolidatingBell
+                      ? lang === 'lo'
+                        ? 'ກຳລັງຮວມ...'
+                        : 'Unifying...'
+                      : lang === 'lo'
+                        ? `ຮວມລາຍການຊ້ຳ & ເພີ່ມເຂົ້າສາງລວມ (${stockAlerts.unlinkedRecipeIngredients.length + stockAlerts.duplicateGroups.length})`
+                        : `Unify All Shared Items (${stockAlerts.unlinkedRecipeIngredients.length + stockAlerts.duplicateGroups.length})`}
+                  </button>
+                )}
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBellOpen(false);
+                      openInventoryToBuy();
+                    }}
+                    className="flex-1 h-8 px-3 rounded-lg border border-[#14532D] bg-white text-[#14532D] text-xs font-bold hover:bg-emerald-50 cursor-pointer"
+                  >
+                    {lang === 'lo' ? 'ເປີດລາຍການຕ້ອງຊື້' : 'View To-Buy'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBellOpen(false);
+                      openPurchasingAutoFill();
+                    }}
+                    className="flex-1 h-8 px-3 rounded-lg btn-primary-grad text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <ShoppingCart className="w-3.5 h-3.5" />
+                    <span>{lang === 'lo' ? 'ສ້າງ PO ຊື້ລວມ' : 'Create PO'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {quotaExceededError && (
           <div className="no-print mx-3 sm:mx-4 lg:mx-6 mt-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 shadow-xs flex flex-wrap items-start justify-between gap-3">
@@ -598,6 +946,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
         )}
 
         <main
+          ref={mainRef}
           className={
             activeView === 'pos'
               ? 'flex-1 min-w-0 p-1.5 lg:p-2 max-w-none w-full'

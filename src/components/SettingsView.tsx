@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Bell, Building2, Clock, Crown, DatabaseBackup, Download, History, Image as ImageIcon, KeyRound, Laptop, Pencil, Printer, QrCode, RotateCcw, Save, Shield, Sliders, Trash2, Upload, Users } from 'lucide-react';
-import { NAV_ITEMS, ROLE_DEFAULT_PERMISSIONS, ROLE_LABELS, labelMemberTier } from '../constants/i18n';
+import { Bell, Building2, Clock, Crown, DatabaseBackup, Download, History, Image as ImageIcon, KeyRound, Laptop, Mic, Pencil, Plus, Printer, QrCode, RotateCcw, Save, Shield, Sliders, Trash2, Upload, Users, Utensils, UtensilsCrossed, Volume2 } from 'lucide-react';
+import { NAV_ITEMS, ROLE_DEFAULT_PERMISSIONS, ROLE_LABELS, TABLE_ZONE_PRESETS, autoTranslateTableName, autoTranslateTableZone, labelMemberTier, labelTableName, labelTableZone } from '../constants/i18n';
 import { useCafe } from '../context/CafeContext';
-import type { Branch, CurrencyCode, LoyaltyConfig, MemberTier, ModuleKey, PermissionAction, PermissionsMap, StaffInvite, UserProfile, UserRole } from '../types/cafe';
+import type { Branch, Category, CurrencyCode, DiningTable, LoyaltyConfig, MemberTier, ModuleKey, PermissionAction, PermissionsMap, StaffInvite, UserProfile, UserRole, VoiceAssistantConfig } from '../types/cafe';
 import { makeId, resolveLoyaltyConfig } from '../utils/cafeMath';
 import { translateEnglishToLao, translateLaoToEnglish } from '../utils/laoTranslator';
+import { playNewOrderSound, playOnlineOrderSound, playOrderReadySound, unlockSoundAudio } from '../utils/soundAlerts';
 import { DraggableModal } from './DraggableModal';
 import { FormattedNumberInput } from './FormattedNumberInput';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -16,14 +17,23 @@ export function SettingsView() {
     lang,
     isOwner,
     firebaseUser,
+    userProfile,
     can,
     settings,
     branches,
+    accessibleBranches,
+    effectiveBranchId,
+    categories,
+    tables,
     users,
     staffInvites,
     auditLogs,
     saveBusinessSettings,
     saveBranch,
+    saveCategory,
+    deleteCategory,
+    saveTable,
+    deleteTable,
     saveStaffInvite,
     deleteStaffInvite,
     updateUserProfileAdmin,
@@ -36,7 +46,7 @@ export function SettingsView() {
     confirm,
   } = useCafe();
 
-  const [tab, setTab] = useState<'general' | 'loyalty' | 'branches' | 'users' | 'backup' | 'audit'>('general');
+  const [tab, setTab] = useState<'general' | 'categories_tables' | 'loyalty' | 'branches' | 'users' | 'backup' | 'audit'>('general');
 
   // Business form state
   const [bizName, setBizName] = useState(settings.businessName);
@@ -53,12 +63,56 @@ export function SettingsView() {
   );
   const [onlineHeroImageUrl, setOnlineHeroImageUrl] = useState<string>(settings.onlineHeroImageUrl || '');
   const [managerPin, setManagerPin] = useState<string>(settings.managerPin || '');
+  const [soundOnlineOrderEnabled, setSoundOnlineOrderEnabled] = useState<boolean>(
+    settings.soundAlerts?.onlineOrderEnabled !== false,
+  );
   const [soundNewOrderEnabled, setSoundNewOrderEnabled] = useState<boolean>(
     settings.soundAlerts?.newOrderEnabled !== false,
   );
   const [soundReadyEnabled, setSoundReadyEnabled] = useState<boolean>(
     settings.soundAlerts?.readyOrderEnabled !== false,
   );
+  const [voiceAssistantEnabled, setVoiceAssistantEnabled] = useState<boolean>(
+    settings.voiceAssistantConfig?.enabled !== false,
+  );
+  const [voiceAssistantName, setVoiceAssistantName] = useState<string>(
+    settings.voiceAssistantConfig?.assistantName || 'ເຄົາເຕີ້',
+  );
+  const [voiceGender, setVoiceGender] = useState<'female' | 'male'>(
+    settings.voiceAssistantConfig?.voiceGender === 'male' ? 'male' : 'female',
+  );
+  const [voiceName, setVoiceName] = useState<string>(
+    settings.voiceAssistantConfig?.voiceName || (settings.voiceAssistantConfig?.voiceGender === 'male' ? 'Puck' : 'Kore'),
+  );
+  const [micDistance, setMicDistance] = useState<'near' | 'medium' | 'far'>(
+    settings.voiceAssistantConfig?.micDistance || 'medium',
+  );
+  const [liveModeEnabled, setLiveModeEnabled] = useState<boolean>(
+    settings.voiceAssistantConfig?.liveModeEnabled !== false,
+  );
+  const [autoSleepSeconds, setAutoSleepSeconds] = useState<number>(
+    settings.voiceAssistantConfig?.autoSleepSeconds ?? 35,
+  );
+  const [voiceTesting, setVoiceTesting] = useState(false);
+
+  // Categories & Tables management state
+  const [catModalOpen, setCatModalOpen] = useState(false);
+  const [editingCat, setEditingCat] = useState<Category | null>(null);
+  const [catName, setCatName] = useState('');
+  const [catNameLo, setCatNameLo] = useState('');
+  const [catSortOrder, setCatSortOrder] = useState(1);
+  const [catIsActive, setCatIsActive] = useState(true);
+
+  const [tblModalOpen, setTblModalOpen] = useState(false);
+  const [editingTbl, setEditingTbl] = useState<DiningTable | null>(null);
+  const [tblCode, setTblCode] = useState('');
+  const [tblName, setTblName] = useState('');
+  const [tblNameLo, setTblNameLo] = useState('');
+  const [tblZone, setTblZone] = useState('Indoor Café');
+  const [tblZoneLo, setTblZoneLo] = useState('ໂຊນໃນຮ້ານ (ຫ້ອງແອ)');
+  const [tblSeats, setTblSeats] = useState(4);
+  const [tblBranchId, setTblBranchId] = useState(() => effectiveBranchId || branches[0]?.id || 'branch_vte');
+
   const [loyaltyCfg, setLoyaltyCfg] = useState<LoyaltyConfig>(() => resolveLoyaltyConfig(settings.loyaltyConfig));
 
   useEffect(() => {
@@ -100,9 +154,23 @@ export function SettingsView() {
   }, [settings.managerPin]);
 
   useEffect(() => {
+    setSoundOnlineOrderEnabled(settings.soundAlerts?.onlineOrderEnabled !== false);
     setSoundNewOrderEnabled(settings.soundAlerts?.newOrderEnabled !== false);
     setSoundReadyEnabled(settings.soundAlerts?.readyOrderEnabled !== false);
   }, [settings.soundAlerts]);
+
+  useEffect(() => {
+    const cfg = settings.voiceAssistantConfig;
+    if (!cfg) return;
+    setVoiceAssistantEnabled(cfg.enabled !== false);
+    setVoiceAssistantName(cfg.assistantName || 'ເຄົາເຕີ້');
+    const nextGender = cfg.voiceGender === 'male' ? 'male' : 'female';
+    setVoiceGender(nextGender);
+    setVoiceName(cfg.voiceName || (nextGender === 'male' ? 'Puck' : 'Kore'));
+    setMicDistance(cfg.micDistance || 'medium');
+    setLiveModeEnabled(cfg.liveModeEnabled !== false);
+    setAutoSleepSeconds(cfg.autoSleepSeconds ?? 35);
+  }, [settings.voiceAssistantConfig]);
 
   const handleOnlineHeroFileSelect = (file: File | undefined) => {
     if (!file) return;
@@ -159,10 +227,21 @@ export function SettingsView() {
   const [editUserPerms, setEditUserPerms] = useState<PermissionsMap>(ROLE_DEFAULT_PERMISSIONS.cashier);
 
   const canEditStaff = isOwner || can('settings', 'edit');
+  const canCreateBranch = isOwner || (can('settings', 'edit') && userProfile?.branchId === 'all');
   const canDeleteStaff = isOwner || can('settings', 'delete') || can('settings', 'edit');
 
   const handleSaveGeneral = async (e: React.FormEvent) => {
     e.preventDefault();
+    const voiceCfg: VoiceAssistantConfig = {
+      enabled: voiceAssistantEnabled,
+      assistantName: voiceAssistantName.trim() || 'ເຄົາເຕີ້',
+      voiceGender,
+      voiceName: voiceName || (voiceGender === 'male' ? 'Puck' : 'Kore'),
+      micDistance,
+      liveModeEnabled,
+      autoSleepSeconds: Math.max(10, Math.min(300, Number(autoSleepSeconds) || 35)),
+      autoGreeting: settings.voiceAssistantConfig?.autoGreeting ?? true,
+    };
     await saveBusinessSettings({
       businessName: bizName,
       businessNameLo: bizNameLo,
@@ -175,15 +254,214 @@ export function SettingsView() {
       onlineHeroImageUrl: onlineHeroImageUrl.trim().slice(0, 150000),
       managerPin: managerPin.replace(/\D/g, '').slice(0, 8),
       soundAlerts: {
+        onlineOrderEnabled: soundOnlineOrderEnabled,
         newOrderEnabled: soundNewOrderEnabled,
         readyOrderEnabled: soundReadyEnabled,
       },
+      voiceAssistantConfig: voiceCfg,
       printerConfig: {
         receiptWidth,
         autoPrintKitchen: settings.printerConfig?.autoPrintKitchen ?? true,
         cashDrawerPulse: settings.printerConfig?.cashDrawerPulse ?? true,
       },
     });
+  };
+
+  const handleTestAiVoice = async () => {
+    if (voiceTesting) return;
+    setVoiceTesting(true);
+    const activeName = voiceAssistantName.trim() || 'ເຄົາເຕີ້';
+    const sampleText =
+      lang === 'lo'
+        ? `ສະບາຍດີເຈົ້າ, ${activeName} ພ້ອມຮັບອໍເດີ ແລະ ຊ່ວຍວຽກໜ້າເຄົາເຕີ້ແລ້ວ!`
+        : `Hello! ${activeName} is ready to assist at the counter.`;
+
+    let unlockedCtx: AudioContext | null = null;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      unlockedCtx = new AudioCtx({ sampleRate: 24000 });
+      if (unlockedCtx.state === 'suspended') {
+        void unlockedCtx.resume();
+      }
+      const silent = unlockedCtx.createBuffer(1, 1, unlockedCtx.sampleRate);
+      const s = unlockedCtx.createBufferSource();
+      s.buffer = silent;
+      s.connect(unlockedCtx.destination);
+      s.start(0);
+    } catch {
+      unlockedCtx = null;
+    }
+
+    const speakViaBrowser = () => {
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(sampleText);
+        utter.lang = lang === 'lo' ? 'th-TH' : 'en-US';
+        utter.pitch = voiceGender === 'male' ? 0.85 : 1.08;
+        window.speechSynthesis.speak(utter);
+      }
+    };
+
+    try {
+      const resp = await fetch('/api/ai/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: sampleText,
+          voiceGender,
+          voiceName,
+          stream: false,
+        }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as { wavBase64?: string; mimeType?: string };
+        if (data.wavBase64 && unlockedCtx) {
+          const bin = atob(data.wavBase64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+          const decoded = await unlockedCtx.decodeAudioData(bytes.buffer.slice(0));
+          const src = unlockedCtx.createBufferSource();
+          src.buffer = decoded;
+          src.connect(unlockedCtx.destination);
+          src.onended = () => {
+            void unlockedCtx?.close();
+          };
+          src.start(0);
+          return;
+        }
+      }
+      if (unlockedCtx) void unlockedCtx.close();
+      speakViaBrowser();
+    } catch {
+      if (unlockedCtx) void unlockedCtx.close();
+      speakViaBrowser();
+    } finally {
+      setVoiceTesting(false);
+    }
+  };
+
+  const canManageCategories = isOwner || can('menu', 'edit') || can('menu', 'create') || can('settings', 'edit');
+  const canDeleteCategories = isOwner || can('menu', 'delete') || can('settings', 'delete');
+  const canManageTables = isOwner || can('tables', 'edit') || can('tables', 'create') || can('settings', 'edit');
+  const canDeleteTablesPerm = isOwner || can('tables', 'delete') || can('settings', 'delete');
+
+  const openCategoryForm = (cat?: Category) => {
+    if (cat) {
+      setEditingCat(cat);
+      setCatName(cat.name);
+      setCatNameLo(cat.nameLo);
+      setCatSortOrder(cat.sortOrder || 1);
+      setCatIsActive(cat.isActive !== false);
+    } else {
+      setEditingCat(null);
+      setCatName('');
+      setCatNameLo('');
+      setCatSortOrder((categories.length || 0) + 1);
+      setCatIsActive(true);
+    }
+    setCatModalOpen(true);
+  };
+
+  const handleSaveCategoryForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanLo = catNameLo.trim() || translateEnglishToLao(catName.trim());
+    const cleanEn = catName.trim() || translateLaoToEnglish(cleanLo);
+    if (!cleanLo && !cleanEn) {
+      showToast(lang === 'lo' ? 'ກະລຸນາໃສ່ຊື່ໝວດໝູ່' : 'Please enter a category name', 'error');
+      return;
+    }
+    await saveCategory({
+      id: editingCat?.id || makeId('cat'),
+      name: cleanEn || cleanLo,
+      nameLo: cleanLo || cleanEn,
+      sortOrder: Math.max(1, Number(catSortOrder) || 1),
+      isActive: catIsActive,
+    });
+    setCatModalOpen(false);
+  };
+
+  const handleDeleteCategoryItem = async (cat: Category) => {
+    const ok = await confirm({
+      title: lang === 'lo' ? 'ລົບໝວດໝູ່ອາຫານ' : 'Delete Menu Category',
+      message:
+        lang === 'lo'
+          ? `ຕ້ອງການລົບໝວດໝູ່ "${cat.nameLo || cat.name}" ອອກແທ້ບໍ່?`
+          : `Delete category "${cat.name}"?`,
+      confirmLabel: lang === 'lo' ? 'ຢືນຢັນລົບ' : 'Delete',
+      danger: true,
+    });
+    if (!ok) return;
+    await deleteCategory(cat.id);
+  };
+
+  const openTableForm = (tbl?: DiningTable) => {
+    if (tbl) {
+      setEditingTbl(tbl);
+      setTblCode(tbl.code);
+      setTblName(labelTableName('en', tbl.name, tbl.nameLo));
+      setTblNameLo(tbl.nameLo || autoTranslateTableName(tbl.name, 'lo') || tbl.name);
+      setTblZone(labelTableZone('en', tbl.zone, tbl.zoneLo));
+      setTblZoneLo(tbl.zoneLo || autoTranslateTableZone(tbl.zone, 'lo') || tbl.zone);
+      setTblSeats(tbl.seats || 4);
+      setTblBranchId(tbl.branchId || effectiveBranchId || branches[0]?.id || 'branch_vte');
+    } else {
+      const targetBranch = effectiveBranchId !== 'all' ? effectiveBranchId : branches[0]?.id || 'branch_vte';
+      const countInBranch = tables.filter((t) => t.branchId === targetBranch).length + 1;
+      setEditingTbl(null);
+      setTblCode(`T${countInBranch}`);
+      setTblName(`Table ${countInBranch}`);
+      setTblNameLo(`ໂຕະ ${countInBranch}`);
+      setTblZone('Indoor Café');
+      setTblZoneLo('ໂຊນໃນຮ້ານ (ຫ້ອງແອ)');
+      setTblSeats(4);
+      setTblBranchId(targetBranch);
+    }
+    setTblModalOpen(true);
+  };
+
+  const handleSaveTableForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanLo = tblNameLo.trim() || autoTranslateTableName(tblName.trim(), 'lo') || tblName.trim();
+    const cleanEn = tblName.trim() || autoTranslateTableName(cleanLo, 'en') || cleanLo;
+    if (!cleanLo && !cleanEn) {
+      showToast(lang === 'lo' ? 'ກະລຸນາໃສ່ຊື່ໂຕະ' : 'Please enter table name', 'error');
+      return;
+    }
+    const cleanZoneLo = tblZoneLo.trim() || autoTranslateTableZone(tblZone.trim(), 'lo') || tblZone.trim();
+    const cleanZoneEn = tblZone.trim() || autoTranslateTableZone(cleanZoneLo, 'en') || cleanZoneLo;
+    const baseBranch = tblBranchId || branches[0]?.id || 'branch_vte';
+    const branchTablesCount = tables.filter((t) => t.branchId === baseBranch).length;
+    await saveTable({
+      id: editingTbl?.id || makeId('tbl'),
+      branchId: baseBranch,
+      code: (tblCode.trim() || `T${branchTablesCount + 1}`).slice(0, 20),
+      name: cleanEn,
+      nameLo: cleanLo,
+      zone: cleanZoneEn || 'Indoor Café',
+      zoneLo: cleanZoneLo || 'ໂຊນໃນຮ້ານ (ຫ້ອງແອ)',
+      seats: Math.max(1, Number(tblSeats) || 4),
+      status: editingTbl?.status || 'available',
+      posX: editingTbl?.posX ?? 40 + (branchTablesCount % 4) * 160,
+      posY: editingTbl?.posY ?? 40 + Math.floor(branchTablesCount / 4) * 130,
+      currentOrderId: editingTbl?.currentOrderId,
+      actualGuests: editingTbl?.actualGuests,
+      occupiedAtMs: editingTbl?.occupiedAtMs,
+    });
+    setTblModalOpen(false);
+  };
+
+  const handleDeleteTableItem = async (tbl: DiningTable) => {
+    const ok = await confirm({
+      title: lang === 'lo' ? 'ລົບໂຕະອາຫານ' : 'Delete Dining Table',
+      message:
+        lang === 'lo'
+          ? `ຕ້ອງການລົບ "${tbl.nameLo || tbl.name}" (${tbl.code}) ອອກແທ້ບໍ່?`
+          : `Delete "${tbl.name}" (${tbl.code})?`,
+      confirmLabel: lang === 'lo' ? 'ຢືນຢັນລົບ' : 'Delete',
+      danger: true,
+    });
+    if (!ok) return;
+    await deleteTable(tbl.id);
   };
 
   const handleSaveLoyalty = async (e: React.FormEvent) => {
@@ -266,7 +544,7 @@ export function SettingsView() {
     setInvEmail('');
     setInvName('');
     setInvRole('cashier');
-    setInvBranchId(branches[0]?.id || 'branch_vte');
+    setInvBranchId(accessibleBranches[0]?.id || userProfile?.branchId || branches[0]?.id || 'branch_vte');
     setInvActive(true);
     setInvPerms(ROLE_DEFAULT_PERMISSIONS.cashier);
     setInviteOpen(true);
@@ -322,10 +600,11 @@ export function SettingsView() {
 
   return (
     <div className="w-full space-y-5">
-      <div className="w-full grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 surface-card rounded-xl p-1.5">
+      <div className="w-full grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5 surface-card rounded-xl p-1.5">
         {(
           [
-            { id: 'general', lo: 'ທົ່ວໄປ · ສະກຸນເງິນ · ເຄື່ອງພິມ', en: 'Business, Currency & Printer', icon: Sliders },
+            { id: 'general', lo: 'ທົ່ວໄປ · ສຽງ AI · ເຄື່ອງພິມ', en: 'General, AI Voice & Printer', icon: Sliders },
+            { id: 'categories_tables', lo: 'ໝວດໝູ່ອາຫານ & ໂຕະ', en: 'Categories & Tables', icon: Utensils },
             { id: 'loyalty', lo: 'ກະຕິກາສະມາຊິກ & ສະສົມ', en: 'Loyalty & Tiers', icon: Crown },
             { id: 'branches', lo: 'ສາຂາ', en: 'Branches', icon: Building2 },
             { id: 'users', lo: 'ຜູ້ໃຊ້ ແລະ ສິດການນຳໃຊ້', en: 'Users & Permissions', icon: Users },
@@ -678,25 +957,233 @@ export function SettingsView() {
                 </p>
               </div>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold cursor-pointer">
-                <span>{lang === 'lo' ? 'ສຽງແຈ້ງເມື່ອມີອໍເດີໃໝ່ເຂົ້າ' : 'New Order / Kitchen Alert Sound'}</span>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold">
+                <label className="flex items-center gap-2 flex-1 cursor-pointer min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={soundOnlineOrderEnabled}
+                    onChange={(e) => setSoundOnlineOrderEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-[#0284C7] shrink-0"
+                  />
+                  <span className="truncate">
+                    {lang === 'lo' ? 'ສຽງເຕືອນຈາກອອນລາຍ' : 'Online Order Alert'}
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void unlockSoundAudio().then(() => {
+                      playOnlineOrderSound(lang, undefined, { force: true });
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-sky-200 bg-sky-50 text-sky-800 text-[11px] font-bold hover:bg-sky-100 cursor-pointer shrink-0"
+                >
+                  <Volume2 className="w-3 h-3" />
+                  <span>{lang === 'lo' ? 'ທົດສອບ' : 'Test'}</span>
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold">
+                <label className="flex items-center gap-2 flex-1 cursor-pointer min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={soundNewOrderEnabled}
+                    onChange={(e) => setSoundNewOrderEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-[#14532D] shrink-0"
+                  />
+                  <span className="truncate">
+                    {lang === 'lo' ? 'ສຽງສັ່ງເຂົ້າຈໍຄົວ' : 'Kitchen Ticket Alert'}
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void unlockSoundAudio().then(() => {
+                      playNewOrderSound(lang, undefined, { force: true });
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#C7DFCE] bg-[#F4FBF6] text-[#14532D] text-[11px] font-bold hover:bg-[#EAF7EE] cursor-pointer shrink-0"
+                >
+                  <Volume2 className="w-3 h-3" />
+                  <span>{lang === 'lo' ? 'ທົດສອບ' : 'Test'}</span>
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold">
+                <label className="flex items-center gap-2 flex-1 cursor-pointer min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={soundReadyEnabled}
+                    onChange={(e) => setSoundReadyEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-[#D97706] shrink-0"
+                  />
+                  <span className="truncate">
+                    {lang === 'lo' ? 'ສຽງແຕ່ງສຳເລັດພ້ອມເສີບ' : 'Ready-to-Serve Alert'}
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void unlockSoundAudio().then(() => {
+                      playOrderReadySound(lang, undefined, { force: true });
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-amber-300 bg-amber-50 text-amber-900 text-[11px] font-bold hover:bg-amber-100 cursor-pointer shrink-0"
+                >
+                  <Volume2 className="w-3 h-3" />
+                  <span>{lang === 'lo' ? 'ທົດສອບ' : 'Test'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Conversational Voice Counter Assistant Configuration */}
+          <div className="rounded-xl border border-[#C7DFCE] bg-[#F4F9F5]/85 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#14532D]">
+                <Mic className="w-4 h-4 shrink-0" />
+                <span>
+                  {lang === 'lo'
+                    ? 'ຜູ້ຊ່ວຍສຽງ AI ໜ້າເຄົາເຕີ້ (ເຄົາເຕີ້ / ຄົນຫຼໍ່ / ຄົນງາມ)'
+                    : 'Voice Counter Assistant (AI Voice Control)'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A241E] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={voiceAssistantEnabled}
+                    onChange={(e) => setVoiceAssistantEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-[#14532D]"
+                  />
+                  <span>{lang === 'lo' ? 'ເປີດໃຊ້ງານປຸ່ມສຽງ AI' : 'Enable AI Voice Button'}</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void handleTestAiVoice()}
+                  disabled={voiceTesting}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#14532D]/30 bg-white text-[#14532D] text-[11px] font-bold hover:bg-[#EAF7EE] cursor-pointer disabled:opacity-50"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>{voiceTesting ? (lang === 'lo' ? 'ກຳລັງເວົ້າ...' : 'Speaking...') : (lang === 'lo' ? 'ທົດສອບສຽງ AI' : 'Test AI Voice')}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#526056] mb-1">
+                  {lang === 'lo' ? 'ຊື່ເອີ້ນຜູ້ຊ່ວຍ (ຄຳປຸກ)' : 'Assistant Wake Name'}
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={voiceAssistantName}
+                    onChange={(e) => setVoiceAssistantName(e.target.value)}
+                    placeholder="ເຄົາເຕີ້"
+                    className="flex-1 h-9 px-2.5 rounded-lg border border-[#E5DFD3] bg-white text-xs font-bold"
+                  />
+                  {(['ເຄົາເຕີ້', 'ຄົນຫຼໍ່', 'ຄົນງາມ'] as const).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setVoiceAssistantName(preset)}
+                      className={`px-2 h-9 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        voiceAssistantName === preset
+                          ? 'bg-[#14532D] text-white border-[#14532D]'
+                          : 'bg-white text-[#1A241E] border-[#E5DFD3] hover:border-[#14532D]'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#526056] mb-1">
+                  {lang === 'lo' ? 'ເພດ ແລະ ໂທນສຽງເວົ້າ' : 'Voice Gender & Tone'}
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select
+                    value={voiceGender}
+                    onChange={(e) => {
+                      const nextG = e.target.value as 'female' | 'male';
+                      setVoiceGender(nextG);
+                      setVoiceName(nextG === 'male' ? 'Puck' : 'Kore');
+                    }}
+                    className="h-9 px-2 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold"
+                  >
+                    <option value="female">{lang === 'lo' ? 'ສຽງຍິງ (ນຸ້ມນວນ)' : 'Female'}</option>
+                    <option value="male">{lang === 'lo' ? 'ສຽງຊາຍ (ຊັດເຈນ)' : 'Male'}</option>
+                  </select>
+                  <select
+                    value={voiceName}
+                    onChange={(e) => setVoiceName(e.target.value)}
+                    className="h-9 px-2 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold"
+                  >
+                    {voiceGender === 'female' ? (
+                      <>
+                        <option value="Kore">Kore ({lang === 'lo' ? 'ຊັດເຈນ' : 'Clear'})</option>
+                        <option value="Zephyr">Zephyr ({lang === 'lo' ? 'ສົດໃສ' : 'Bright'})</option>
+                        <option value="Aoede">Aoede ({lang === 'lo' ? 'ອົບອຸ່ນ' : 'Warm'})</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="Puck">Puck ({lang === 'lo' ? 'ສົດໃສ' : 'Lively'})</option>
+                        <option value="Charon">Charon ({lang === 'lo' ? 'ເຂັ້ມໜັກແໜ້ນ' : 'Deep'})</option>
+                        <option value="Fenrir">Fenrir ({lang === 'lo' ? 'ກະຊັບ' : 'Crisp'})</option>
+                      </>
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#526056] mb-1">
+                  {lang === 'lo' ? 'ໄລຍະຮັບສຽງໄມ & ພັກອັດຕະໂນມັດ (ວິນາທີ)' : 'Mic Pickup Distance & Auto-Sleep (s)'}
+                </label>
+                <div className="flex gap-1.5">
+                  <select
+                    value={micDistance}
+                    onChange={(e) => setMicDistance(e.target.value as 'near' | 'medium' | 'far')}
+                    className="flex-1 h-9 px-2 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold"
+                  >
+                    <option value="near">{lang === 'lo' ? 'ໃກ້ (ໜ້າຈໍ)' : 'Near'}</option>
+                    <option value="medium">{lang === 'lo' ? 'ປານກາງ (ໜ້າເຄົາເຕີ້)' : 'Medium'}</option>
+                    <option value="far">{lang === 'lo' ? 'ເວົ້າໄກ (ທົ່ວຫ້ອງ)' : 'Far'}</option>
+                  </select>
+                  <input
+                    type="number"
+                    min={10}
+                    max={300}
+                    value={autoSleepSeconds}
+                    onChange={(e) => setAutoSleepSeconds(Number(e.target.value))}
+                    className="w-20 h-9 px-2 rounded-lg border border-[#E5DFD3] bg-white text-xs font-mono-num font-bold text-center"
+                    title={lang === 'lo' ? 'ພັກໜ້າຈໍຟັງອັດຕະໂນມັດຫຼັງງຽບ (ວິນາທີ)' : 'Auto-sleep seconds'}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[#526056]">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-[#1A241E]">
                 <input
                   type="checkbox"
-                  checked={soundNewOrderEnabled}
-                  onChange={(e) => setSoundNewOrderEnabled(e.target.checked)}
-                  className="w-4 h-4 accent-[#14532D]"
+                  checked={liveModeEnabled}
+                  onChange={(e) => setLiveModeEnabled(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-[#14532D]"
                 />
+                <span>
+                  {lang === 'lo'
+                    ? 'ໃຊ້ສຽງຕອບສົດຄວາມໄວສູງ (Gemini Live Audio · ຕອບໂຕ້ທັນທີ)'
+                    : 'Use Real-Time Gemini Live Audio WebSocket'}
+                </span>
               </label>
-              <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold cursor-pointer">
-                <span>{lang === 'lo' ? 'ສຽງແຈ້ງເມື່ອເມນູພ້ອມເສີບ' : 'Order Ready-to-Serve Sound'}</span>
-                <input
-                  type="checkbox"
-                  checked={soundReadyEnabled}
-                  onChange={(e) => setSoundReadyEnabled(e.target.checked)}
-                  className="w-4 h-4 accent-[#14532D]"
-                />
-              </label>
+              <span>
+                {lang === 'lo'
+                  ? 'ເວົ້າຄຳວ່າ "ພັກຜ່ອນ" ເພື່ອໃຫ້ຢຸດຟັງຊົ່ວຄາວ ແລະ ເອີ້ນຊື່ເພື່ອປຸກຄືນໄດ້ທັນທີ'
+                  : 'Say "Sleep / ພັກຜ່ອນ" to rest, or speak the wake name to resume.'}
+              </span>
             </div>
           </div>
 
@@ -774,6 +1261,395 @@ export function SettingsView() {
             </div>
           </div>
         </form>
+      )}
+
+      {/* Categories & Tables CRUD Tab */}
+      {tab === 'categories_tables' && (
+        <div className="space-y-5">
+          {/* Categories Management */}
+          <div className="surface-card rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center justify-center">
+                  <UtensilsCrossed className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold text-[#1A241E]">
+                    {lang === 'lo' ? 'ຈັດການໝວດໝູ່ອາຫານ & ເຄື່ອງດື່ມ' : 'Food & Drink Categories'}
+                  </h2>
+                  <p className="text-[11px] text-[#526056]">
+                    {lang === 'lo'
+                      ? 'ເພີ່ມ, ແກ້ໄຂ ຫຼື ລົບໝວດໝູ່ເມນູ (ສະແດງໃນ POS, ຈໍເມນູອາຫານ ແລະ ສັ່ງອອນລາຍ)'
+                      : 'Add, edit, or delete menu categories used across POS, Menu Board & Online Store.'}
+                  </p>
+                </div>
+              </div>
+              {canManageCategories && (
+                <button
+                  type="button"
+                  onClick={() => openCategoryForm()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl btn-primary-grad text-white text-xs font-bold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'lo' ? 'ເພີ່ມໝວດໝູ່ໃໝ່' : 'Add Category'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {[...categories]
+                .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0))
+                .map((cat) => (
+                  <div
+                    key={cat.id}
+                    className="p-3 rounded-xl border border-[#E5DFD3] bg-[#FAF7F2]/80 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#1A241E] truncate">
+                        {cat.nameLo}
+                        {cat.name && cat.name !== cat.nameLo ? ` · ${cat.name}` : ''}
+                      </div>
+                      <div className="text-[11px] text-[#526056] flex items-center gap-2 mt-0.5">
+                        <span className="font-mono-num">#{cat.sortOrder}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            cat.isActive !== false ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200 text-stone-600'
+                          }`}
+                        >
+                          {cat.isActive !== false ? (lang === 'lo' ? 'ເປີດໃຊ້' : 'Active') : (lang === 'lo' ? 'ປິດ' : 'Off')}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canManageCategories && (
+                        <button
+                          type="button"
+                          onClick={() => openCategoryForm(cat)}
+                          className="p-1.5 rounded-lg border border-[#E5DFD3] bg-white text-[#14532D] hover:bg-[#EAF7EE] cursor-pointer"
+                          title={lang === 'lo' ? 'ແກ້ໄຂໝວດໝູ່' : 'Edit Category'}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {canDeleteCategories && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteCategoryItem(cat)}
+                          className="p-1.5 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 cursor-pointer"
+                          title={lang === 'lo' ? 'ລົບໝວດໝູ່' : 'Delete Category'}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+
+          {/* Dining Tables Management */}
+          <div className="surface-card rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center">
+                  <Utensils className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold text-[#1A241E]">
+                    {lang === 'lo' ? 'ຈັດການໂຕະອາຫານ & ໂຊນບ່ອນນັ່ງ' : 'Dining Tables & Seating Zones'}
+                  </h2>
+                  <p className="text-[11px] text-[#526056]">
+                    {lang === 'lo'
+                      ? 'ເພີ່ມ, ປ່ຽນຊື່ໂຕະ, ປັບໂຊນ/ຈຳນວນບ່ອນນັ່ງ ຫຼື ລົບໂຕະໄດ້ທັນທີ'
+                      : 'Add, rename, adjust seats/zones, or delete dining tables.'}
+                  </p>
+                </div>
+              </div>
+              {canManageTables && (
+                <button
+                  type="button"
+                  onClick={() => openTableForm()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl btn-primary-grad text-white text-xs font-bold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'lo' ? 'ເພີ່ມໂຕະໃໝ່' : 'Add Table'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+              {tables
+                .filter((t) => effectiveBranchId === 'all' || t.branchId === effectiveBranchId)
+                .map((tbl) => (
+                  <div
+                    key={tbl.id}
+                    className="p-3 rounded-xl border border-[#E5DFD3] bg-[#FAF7F2]/80 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#1A241E] truncate">
+                        {lang === 'lo' ? tbl.nameLo || tbl.name : tbl.name}{' '}
+                        <span className="font-mono-num text-[#526056]">({tbl.code})</span>
+                      </div>
+                      <div className="text-[11px] text-[#526056] truncate mt-0.5">
+                        {labelTableZone(lang, tbl.zone, tbl.zoneLo)} · {tbl.seats} {lang === 'lo' ? 'ບ່ອນນັ່ງ' : 'seats'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canManageTables && (
+                        <button
+                          type="button"
+                          onClick={() => openTableForm(tbl)}
+                          className="p-1.5 rounded-lg border border-[#E5DFD3] bg-white text-[#14532D] hover:bg-[#EAF7EE] cursor-pointer"
+                          title={lang === 'lo' ? 'ແກ້ໄຂໂຕະ' : 'Edit Table'}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {canDeleteTablesPerm && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteTableItem(tbl)}
+                          className="p-1.5 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 cursor-pointer"
+                          title={lang === 'lo' ? 'ລົບໂຕະ' : 'Delete Table'}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+
+          <DraggableModal
+            open={catModalOpen}
+            onClose={() => setCatModalOpen(false)}
+            maxWidthClass="max-w-md"
+            title={
+              <span className="text-sm font-bold text-[#1A241E]">
+                {editingCat
+                  ? lang === 'lo'
+                    ? 'ແກ້ໄຂໝວດໝູ່ອາຫານ'
+                    : 'Edit Category'
+                  : lang === 'lo'
+                    ? 'ເພີ່ມໝວດໝູ່ອາຫານໃໝ່'
+                    : 'Add Category'}
+              </span>
+            }
+          >
+            <form onSubmit={handleSaveCategoryForm} className="p-5 space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#526056] mb-1">
+                  {lang === 'lo' ? 'ຊື່ໝວດໝູ່ (ລາວ)' : 'Category Name (Lao)'}
+                </label>
+                <input
+                  type="text"
+                  value={catNameLo}
+                  onChange={(e) => setCatNameLo(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#526056] mb-1">
+                  {lang === 'lo' ? 'ຊື່ໝວດໝູ່ (ອັງກິດ)' : 'Category Name (EN)'}
+                </label>
+                <input
+                  type="text"
+                  value={catName}
+                  onChange={(e) => setCatName(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#526056] mb-1">
+                    {lang === 'lo' ? 'ລຳດັບການສະແດງ' : 'Sort Order'}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={catSortOrder}
+                    onChange={(e) => setCatSortOrder(Number(e.target.value))}
+                    className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm font-mono-num"
+                  />
+                </div>
+                <label className="flex items-center gap-2 pt-5 text-xs font-semibold text-[#1A241E] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={catIsActive}
+                    onChange={(e) => setCatIsActive(e.target.checked)}
+                    className="w-4 h-4 accent-[#14532D]"
+                  />
+                  <span>{lang === 'lo' ? 'ເປີດໃຊ້ງານ' : 'Active'}</span>
+                </label>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
+                <button
+                  type="button"
+                  onClick={() => setCatModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-[#E5DFD3] text-xs font-semibold cursor-pointer"
+                >
+                  {lang === 'lo' ? 'ຍົກເລີກ' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-[#14532D] text-white text-xs font-bold cursor-pointer"
+                >
+                  {lang === 'lo' ? 'ບັນທຶກ' : 'Save'}
+                </button>
+              </div>
+            </form>
+          </DraggableModal>
+
+          <DraggableModal
+            open={tblModalOpen}
+            onClose={() => setTblModalOpen(false)}
+            maxWidthClass="max-w-md"
+            title={
+              <span className="text-sm font-bold text-[#1A241E]">
+                {editingTbl
+                  ? lang === 'lo'
+                    ? 'ແກ້ໄຂໂຕະອາຫານ'
+                    : 'Edit Dining Table'
+                  : lang === 'lo'
+                    ? 'ເພີ່ມໂຕະອາຫານໃໝ່'
+                    : 'Add Dining Table'}
+              </span>
+            }
+          >
+            <form onSubmit={handleSaveTableForm} className="p-5 space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#526056] mb-1">
+                    {lang === 'lo' ? 'ລະຫັດໂຕະ' : 'Table Code'}
+                  </label>
+                  <input
+                    type="text"
+                    value={tblCode}
+                    onChange={(e) => setTblCode(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm font-mono-num"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#526056] mb-1">
+                    {lang === 'lo' ? 'ຈຳນວນບ່ອນນັ່ງ' : 'Seats'}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={40}
+                    value={tblSeats}
+                    onChange={(e) => setTblSeats(Number(e.target.value))}
+                    className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm font-mono-num"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#526056] mb-1">
+                    {lang === 'lo' ? 'ຊື່ໂຕະ (ລາວ)' : 'Table Name (Lao)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={tblNameLo}
+                    onChange={(e) => setTblNameLo(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#526056] mb-1">
+                    {lang === 'lo' ? 'ຊື່ໂຕະ (ອັງກິດ)' : 'Table Name (EN)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={tblName}
+                    onChange={(e) => setTblName(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#526056] mb-1">
+                  {lang === 'lo' ? 'ໂຊນທີ່ນັ່ງ' : 'Seating Zone'}
+                </label>
+                <div className="flex flex-wrap gap-1.5 mb-1.5">
+                  {TABLE_ZONE_PRESETS.map((z) => (
+                    <button
+                      key={z.lo}
+                      type="button"
+                      onClick={() => {
+                        setTblZone(z.en);
+                        setTblZoneLo(z.lo);
+                      }}
+                      className={`px-2 py-1 rounded-md text-[11px] font-semibold border cursor-pointer ${
+                        tblZoneLo === z.lo
+                          ? 'bg-[#14532D] text-white border-[#14532D]'
+                          : 'bg-[#FAF7F2] text-[#1A241E] border-[#E5DFD3]'
+                      }`}
+                    >
+                      {lang === 'lo' ? z.lo : z.en}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={lang === 'lo' ? tblZoneLo : tblZone}
+                  onChange={(e) => {
+                    if (lang === 'lo') {
+                      setTblZoneLo(e.target.value);
+                      setTblZone(autoTranslateTableZone(e.target.value, 'en'));
+                    } else {
+                      setTblZone(e.target.value);
+                      setTblZoneLo(autoTranslateTableZone(e.target.value, 'lo'));
+                    }
+                  }}
+                  className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm"
+                />
+              </div>
+
+              {branches.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-[#526056] mb-1">
+                    {lang === 'lo' ? 'ສາຂາ' : 'Branch'}
+                  </label>
+                  <select
+                    value={tblBranchId}
+                    onChange={(e) => setTblBranchId(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm bg-white"
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {lang === 'lo' ? b.nameLo : b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#E5DFD3]">
+                <button
+                  type="button"
+                  onClick={() => setTblModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-[#E5DFD3] text-xs font-semibold cursor-pointer"
+                >
+                  {lang === 'lo' ? 'ຍົກເລີກ' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-[#14532D] text-white text-xs font-bold cursor-pointer"
+                >
+                  {lang === 'lo' ? 'ບັນທຶກ' : 'Save'}
+                </button>
+              </div>
+            </form>
+          </DraggableModal>
+        </div>
       )}
 
       {/* Loyalty & Membership Rules Tab */}
@@ -934,7 +1810,7 @@ export function SettingsView() {
                 : 'Each branch (B1, B2, B3) is isolated: staff assigned to B1 cannot see B2 or B3. Assign a separate Google staff login to each counter branch; only the Owner account can view all branches combined or filter individually.'}
             </p>
           </div>
-          {canEditStaff && (
+          {canCreateBranch && (
             <div className="flex justify-end">
               <button
                 type="button"
@@ -958,27 +1834,31 @@ export function SettingsView() {
             </div>
           )}
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {branches.map((b) => (
-              <div key={b.id} className="surface-card rounded-xl p-5 flex justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="text-xs font-mono-num font-bold text-[#14532D]">{b.code}</div>
-                  <div className="text-base font-bold text-[#1A241E]">{lang === 'lo' ? b.nameLo : b.name}</div>
-                  <div className="text-xs text-[#526056]">{b.address}</div>
-                  <div className="text-xs text-[#526056] font-mono-num">
-                    {b.phone} · {b.openHours}
+            {accessibleBranches.map((b) => {
+              const canEditThisBranch =
+                isOwner || (can('settings', 'edit') && (userProfile?.branchId === 'all' || userProfile?.branchId === b.id));
+              return (
+                <div key={b.id} className="surface-card rounded-xl p-5 flex justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="text-xs font-mono-num font-bold text-[#14532D]">{b.code}</div>
+                    <div className="text-base font-bold text-[#1A241E]">{lang === 'lo' ? b.nameLo : b.name}</div>
+                    <div className="text-xs text-[#526056]">{b.address}</div>
+                    <div className="text-xs text-[#526056] font-mono-num">
+                      {b.phone} · {b.openHours}
+                    </div>
                   </div>
+                  {canEditThisBranch && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingBranch(b)}
+                      className="self-start px-3 py-1.5 rounded-lg border border-[#E5DFD3] text-xs font-semibold hover:bg-[#FAF7F2] cursor-pointer"
+                    >
+                      {lang === 'lo' ? 'ແກ້ໄຂ' : 'Edit'}
+                    </button>
+                  )}
                 </div>
-                {canEditStaff && (
-                  <button
-                    type="button"
-                    onClick={() => setEditingBranch(b)}
-                    className="self-start px-3 py-1.5 rounded-lg border border-[#E5DFD3] text-xs font-semibold hover:bg-[#FAF7F2] cursor-pointer"
-                  >
-                    {lang === 'lo' ? 'ແກ້ໄຂ' : 'Edit'}
-                  </button>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -1083,7 +1963,7 @@ export function SettingsView() {
                                 {lang === 'lo' ? 'ທຸກສາຂາ (ກວດລວມ)' : 'All Branches (Combined)'}
                               </option>
                             )}
-                            {branches.map((b) => (
+                            {accessibleBranches.map((b) => (
                               <option key={b.id} value={b.id}>
                                 {lang === 'lo' ? b.nameLo : b.name}
                               </option>
@@ -1536,7 +2416,7 @@ export function SettingsView() {
                     {lang === 'lo' ? 'ທຸກສາຂາ (ເຫັນຮ່ວມກັນ)' : 'All Branches (Combined)'}
                   </option>
                 )}
-                {branches.map((b) => (
+                {accessibleBranches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {lang === 'lo' ? b.nameLo : b.name}
                   </option>
@@ -1733,7 +2613,7 @@ export function SettingsView() {
                         {lang === 'lo' ? 'ທຸກສາຂາ (ເຫັນຮ່ວມກັນ)' : 'All Branches (Combined)'}
                       </option>
                     )}
-                    {branches.map((b) => (
+                    {accessibleBranches.map((b) => (
                       <option key={b.id} value={b.id}>
                         {lang === 'lo' ? b.nameLo : b.name}
                       </option>

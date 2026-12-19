@@ -4,6 +4,9 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -12,6 +15,32 @@ const app = initializeApp(firebaseConfig);
 
 function initDb(): Firestore {
   const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        dbId,
+      );
+    } catch {
+      try {
+        return initializeFirestore(
+          app,
+          {
+            experimentalForceLongPolling: true,
+          },
+          dbId,
+        );
+      } catch {
+        return getFirestore(app, dbId);
+      }
+    }
+  }
   return getFirestore(app, dbId);
 }
 
@@ -78,6 +107,19 @@ export function isQuotaExceededError(err: unknown): boolean {
   );
 }
 
+export function isFirestoreUnavailableError(err: unknown): boolean {
+  const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code.toLowerCase() : '';
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'failed-precondition' && msg.includes('offline') ||
+    msg.includes('client is offline') ||
+    msg.includes('could not reach cloud firestore backend') ||
+    msg.includes('the operation could not be completed') ||
+    msg.includes('code=unavailable')
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -113,6 +155,11 @@ export function formatFirestoreErrorMessage(err: unknown, lang: 'lo' | 'en' = 'l
       ? 'ໂຄຕ້າອ່ານ/ຂຽນຂໍ້ມູນຟຣີ Firestore ປະຈຳວັນເຕັມແລ້ວ — ກະລຸນາລໍຖ້າ Reset ຫຼື ອັບເກຣດແຜນ Blaze'
       : 'Firestore daily free-tier quota exceeded — wait for daily reset or upgrade to Blaze';
   }
+  if (isFirestoreUnavailableError(err)) {
+    return lang === 'lo'
+      ? 'ບໍ່ສາມາດເຊື່ອມຕໍ່ Cloud Firestore ໄດ້ຊົ່ວຄາວ — ກະລຸນາກວດສອບອິນເຕີເນັດ ຫຼື ລໍຖ້າລະບົບຊິ້ງຄືນອັດຕະໂນມັດ'
+      : 'Cloud Firestore is temporarily unreachable — check your internet connection or wait for automatic reconnect';
+  }
   const raw = err instanceof Error ? err.message : String(err || '');
   if (raw.startsWith('{"error":')) {
     try {
@@ -124,6 +171,11 @@ export function formatFirestoreErrorMessage(err: unknown, lang: 'lo' | 'en' = 'l
         return lang === 'lo'
           ? 'ໂຄຕ້າອ່ານ/ຂຽນຂໍ້ມູນຟຣີ Firestore ປະຈຳວັນເຕັມແລ້ວ'
           : 'Firestore daily free-tier quota exceeded';
+      }
+      if (isFirestoreUnavailableError(inner)) {
+        return lang === 'lo'
+          ? 'ບໍ່ສາມາດເຊື່ອມຕໍ່ Cloud Firestore ໄດ້ຊົ່ວຄາວ — ກຳລັງໃຊ້ຂໍ້ມູນໃນເຄື່ອງ'
+          : 'Cloud Firestore temporarily unavailable — using offline cache';
       }
       if (/missing or insufficient permissions/i.test(inner)) {
         return lang === 'lo'
@@ -146,6 +198,9 @@ export function formatFirestoreErrorMessage(err: unknown, lang: 'lo' | 'en' = 'l
 }
 
 export async function testConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
@@ -155,8 +210,9 @@ export async function testConnection(): Promise<boolean> {
       console.warn('Firestore daily free-tier quota exceeded during connection check.');
       return false;
     }
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Firestore client is offline, using cached data.');
+    if (isFirestoreUnavailableError(error)) {
+      console.warn('Firestore backend temporarily unavailable, operating with offline cache until reconnected.');
+      return false;
     }
     return false;
   }

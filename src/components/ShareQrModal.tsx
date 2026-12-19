@@ -10,6 +10,7 @@ import {
   Download,
   ExternalLink,
   Globe,
+  Landmark,
   Maximize2,
   Monitor,
   PictureInPicture2,
@@ -17,6 +18,7 @@ import {
   RotateCcw,
   Smartphone,
   Tv,
+  UtensilsCrossed,
   Wifi,
   X,
 } from 'lucide-react';
@@ -125,7 +127,12 @@ export function ShareQrModal({
     typeof window !== 'undefined' && window.location?.origin ? `${window.location.origin}${path}` : activeUrl;
 
   const isStationScreen =
-    shareMode === 'cfd' || shareMode === 'kds_kitchen' || shareMode === 'kds_bar' || shareMode === 'tables_tv';
+    shareMode === 'cfd' ||
+    shareMode === 'bank_transfers' ||
+    shareMode === 'menu_board' ||
+    shareMode === 'kds_kitchen' ||
+    shareMode === 'kds_bar' ||
+    shareMode === 'tables_tv';
   const canLaunchDetached = shareMode !== 'staff';
   const isDetachedOpen = (key: ShareScreenKey) => detachedScreens.some((s) => s.key === key);
   const currentDetachedMatches = isDetachedOpen(shareMode);
@@ -146,6 +153,16 @@ export function ShareQrModal({
         return {
           lo: 'ຈໍທີ 2 (ລູກຄ້າເບິ່ງບິນ POS): ກົດບິນໃດໃນ POS ກໍຈະໂຊບິນນັ້ນເທິງຈໍນີ້ທັນທີ (ສາຍ HDMI/USB ຫຼື ໄຮ້ສາຍ)',
           en: 'Screen 2 (Customer Bill): Clicking any bill in POS shows it here live (HDMI/USB or Wireless)',
+        };
+      case 'bank_transfers':
+        return {
+          lo: 'ຈໍແຍກ 2 (ເງິນໂອນເຂົ້າທະນາຄານ / QR): ຕິດຕາມລາຍການໂອນເຂົ້າ, ຍອດເງິນໂອນສົດ ແລະ ສະຖານະຢືນຢັນອັດຕະໂນມັດ',
+          en: 'Split Screen 2 (Bank Transfers & QR): Real-time incoming transfer monitor & payment confirmations',
+        };
+      case 'menu_board':
+        return {
+          lo: 'ຈໍແຍກ 3 (ຈໍເມນູອາຫານ & ເຄື່ອງດື່ມ): ສະແດງເມນູສົດພ້ອມຮູບ ແລະ ລາຄາປະຈຸບັນສຳລັບຈໍໜ້າເຄົາເຕີ້ / TV',
+          en: 'Split Screen 3 (Digital Menu Board): Live food & drink menu display with prices for TV / counter screen',
         };
       case 'kds_kitchen':
         return {
@@ -417,7 +434,7 @@ export function ShareQrModal({
                 ? 'ຈໍສະແດງຜົນແຍກພາຍໃນຮ້ານ (ຈໍ 2 ລູກຄ້າ · ຈໍ 3 ຄົວ · ຈໍ 4 ບາ & ຂອງຫວານ · ຈໍ TV ໂຕະ)'
                 : 'In-Store Dedicated Screens (Screen 2 Bill · Screen 3 Kitchen · Screen 4 Bar · Table TV)'}
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() => setShareMode('cfd')}
@@ -436,6 +453,38 @@ export function ShareQrModal({
 
               <button
                 type="button"
+                onClick={() => setShareMode('bank_transfers')}
+                className={`relative p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
+                  shareMode === 'bank_transfers'
+                    ? 'bg-[#14532D] text-white border-[#14532D] shadow-sm'
+                    : 'bg-[#FAF7F2] border-[#E5DFD3] text-[#1A241E] hover:border-[#14532D]'
+                }`}
+              >
+                {isDetachedOpen('bank_transfers') && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-white" />
+                )}
+                <Landmark className="w-4 h-4" />
+                <span>{lang === 'lo' ? 'ຈໍເງິນໂອນເຂົ້າທະນາຄານ' : 'Bank Transfers Monitor'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShareMode('menu_board')}
+                className={`relative p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
+                  shareMode === 'menu_board'
+                    ? 'bg-[#14532D] text-white border-[#14532D] shadow-sm'
+                    : 'bg-[#FAF7F2] border-[#E5DFD3] text-[#1A241E] hover:border-[#14532D]'
+                }`}
+              >
+                {isDetachedOpen('menu_board') && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-white" />
+                )}
+                <UtensilsCrossed className="w-4 h-4" />
+                <span>{lang === 'lo' ? 'ຈໍເມນູອາຫານ (TV)' : 'Menu Board (TV)'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShareMode('kds_kitchen')}
                 className={`relative p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer text-center ${
                   shareMode === 'kds_kitchen'
@@ -447,7 +496,7 @@ export function ShareQrModal({
                   <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-white" />
                 )}
                 <ChefHat className="w-4 h-4" />
-                <span>{lang === 'lo' ? 'ຈໍ 3: ຄົວ (KDS)' : 'Screen 3: Kitchen'}</span>
+                <span>{lang === 'lo' ? 'ຈໍຄົວ (KDS)' : 'Kitchen KDS'}</span>
               </button>
 
               <button
@@ -463,7 +512,7 @@ export function ShareQrModal({
                   <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-white" />
                 )}
                 <Coffee className="w-4 h-4" />
-                <span>{lang === 'lo' ? 'ຈໍ 4: ບາ & ຂອງຫວານ' : 'Screen 4: Bar & Dessert'}</span>
+                <span>{lang === 'lo' ? 'ຈໍບາ & ຂອງຫວານ' : 'Bar & Dessert'}</span>
               </button>
 
               <button

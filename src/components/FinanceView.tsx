@@ -14,6 +14,7 @@ import { formatFirestoreErrorMessage } from '../lib/firebase';
 import type { Account, CashShift, CurrencyCode, Expense, ExpenseCategory, Order, Payment } from '../types/cafe';
 import { convertCurrency, formatDateDMY, formatDateTime, formatMoney, makeId, toLocalYMD } from '../utils/cafeMath';
 import { buildCsvContent, downloadCsvFile } from '../utils/csvHelper';
+import { computeConsolidatedToBuyAlerts, formatBaseUnitLabel } from '../utils/inventoryAlerts';
 import { translateEnglishToLao, translateLaoToEnglish } from '../utils/laoTranslator';
 import { DraggableModal } from './DraggableModal';
 import { FormattedNumberInput } from './FormattedNumberInput';
@@ -26,6 +27,7 @@ export function FinanceView() {
     selectedBranchId,
     effectiveBranchId,
     branches,
+    accessibleBranches,
     orders,
     onlineOrders,
     payments,
@@ -33,6 +35,8 @@ export function FinanceView() {
     cashShifts,
     expenses,
     ingredients,
+    recipes,
+    products,
     settings,
     saveAccount,
     deleteAccount,
@@ -211,13 +215,19 @@ export function FinanceView() {
     () => expenses.filter((e) => branchFilter(e.branchId)).sort((a, b) => b.createdAtMs - a.createdAtMs),
     [expenses, selectedBranchId],
   );
-  const toBuyIngredients = useMemo(
+  const consolidatedAlerts = useMemo(
     () =>
-      ingredients
-        .filter((i) => !i.isArchived && (i.kitchenStatus === 'out' || i.kitchenStatus === 'low'))
-        .sort((a, b) => (a.kitchenStatus === b.kitchenStatus ? 0 : a.kitchenStatus === 'out' ? -1 : 1)),
-    [ingredients],
+      computeConsolidatedToBuyAlerts({
+        ingredients,
+        recipes,
+        products,
+        selectedBranchId,
+        branches: accessibleBranches,
+        orders,
+      }),
+    [accessibleBranches, ingredients, orders, products, recipes, selectedBranchId],
   );
+  const toBuyIngredients = consolidatedAlerts.toBuyIngredients;
   const todayExpensesSummary = useMemo(() => {
     const today = toLocalYMD();
     const list = visibleExpenses.filter((e) => (e.paidDate || toLocalYMD(e.createdAtMs)) === today);
@@ -752,7 +762,7 @@ export function FinanceView() {
                       setExpDesc(lang === 'lo' ? 'ຊື້ເຄື່ອງສົດ / ວັດຖຸດິບເຂົ້າຮ້ານປະຈຳວັນ' : 'Daily Market & Ingredient Purchase');
                       setExpMonth(today.slice(0, 7));
                       setExpPaidDate(today);
-                      setSelectedRestockIds(toBuyIngredients.map((i) => i.id));
+                      setSelectedRestockIds(toBuyIngredients.map((i) => i.ingredient.id));
                       setExpenseModal(true);
                     }}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#14532D] bg-white text-[#14532D] text-xs font-semibold hover:bg-[#FAF7F2] cursor-pointer"
@@ -1472,8 +1482,8 @@ export function FinanceView() {
             {toBuyIngredients.length > 0 && (
               <span className="text-amber-800 font-semibold">
                 {lang === 'lo'
-                  ? `ມີວັດຖຸດິບໝົດ/ໃກ້ໝົດລໍຊື້ ${toBuyIngredients.length} ລາຍການ`
-                  : `${toBuyIngredients.length} kitchen items marked low/out`}
+                  ? `ມີວັດຖຸດິບໝົດ/ຮອດຂັ້ນຕ່ຳລໍຊື້ ${toBuyIngredients.length} ລາຍການ`
+                  : `${toBuyIngredients.length} stock items at/below minimum`}
               </span>
             )}
           </div>
@@ -1623,9 +1633,10 @@ export function FinanceView() {
               <select
                 value={editingAcc.branchId}
                 onChange={(e) => setEditingAcc({ ...editingAcc, branchId: e.target.value })}
-                className="w-full h-9 px-2 rounded-lg border border-[#E5DFD3] text-sm bg-white"
+                disabled={accessibleBranches.length <= 1}
+                className="w-full h-9 px-2 rounded-lg border border-[#E5DFD3] text-sm bg-white disabled:opacity-75"
               >
-                {branches.map((b) => (
+                {accessibleBranches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {lang === 'lo' ? b.nameLo : b.name}
                   </option>
@@ -1780,6 +1791,7 @@ export function FinanceView() {
             <label className="block text-xs font-semibold text-[#526056] mb-1">{lang === 'lo' ? 'ສາຂາ' : 'Branch'}</label>
             <select
               value={shiftBranchId}
+              disabled={accessibleBranches.length <= 1}
               onChange={(e) => {
                 const nextBr = e.target.value;
                 setShiftBranchId(nextBr);
@@ -1788,9 +1800,9 @@ export function FinanceView() {
                   accounts.find((a) => a.branchId === nextBr);
                 if (brAcc) setShiftAccId(brAcc.id);
               }}
-              className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm bg-white"
+              className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm bg-white disabled:opacity-75"
             >
-              {branches.map((b) => (
+              {accessibleBranches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {lang === 'lo' ? b.nameLo : b.name}
                 </option>
@@ -1905,9 +1917,10 @@ export function FinanceView() {
               <select
                 value={editingShift.branchId}
                 onChange={(e) => setEditingShift({ ...editingShift, branchId: e.target.value })}
-                className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm bg-white"
+                disabled={accessibleBranches.length <= 1}
+                className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] text-sm bg-white disabled:opacity-75"
               >
-                {branches.map((b) => (
+                {accessibleBranches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {lang === 'lo' ? b.nameLo : b.name}
                   </option>
@@ -2271,9 +2284,10 @@ export function FinanceView() {
             <select
               value={expBranchId}
               onChange={(e) => setExpBranchId(e.target.value)}
-              className="w-full h-9 px-2.5 rounded-lg border border-[#E5DFD3] text-sm bg-white"
+              disabled={accessibleBranches.length <= 1}
+              className="w-full h-9 px-2.5 rounded-lg border border-[#E5DFD3] text-sm bg-white disabled:opacity-75"
             >
-              {branches.map((b) => (
+              {accessibleBranches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {lang === 'lo' ? b.nameLo : b.name}
                 </option>
@@ -2385,7 +2399,9 @@ export function FinanceView() {
                   type="button"
                   onClick={() =>
                     setSelectedRestockIds(
-                      selectedRestockIds.length === toBuyIngredients.length ? [] : toBuyIngredients.map((i) => i.id),
+                      selectedRestockIds.length === toBuyIngredients.length
+                        ? []
+                        : toBuyIngredients.map((i) => i.ingredient.id),
                     )
                   }
                   className="text-[11px] font-semibold text-[#14532D] hover:underline cursor-pointer"
@@ -2400,10 +2416,12 @@ export function FinanceView() {
                 </button>
               </div>
               <div className="max-h-32 overflow-y-auto space-y-1">
-                {toBuyIngredients.map((ing) => {
+                {toBuyIngredients.map((item) => {
+                  const ing = item.ingredient;
+                  const unitLabel = formatBaseUnitLabel(ing.baseUnit, lang, `${ing.nameLo} ${ing.name}`);
                   const checked = selectedRestockIds.includes(ing.id);
                   return (
-                    <label key={ing.id} className="flex items-center justify-between gap-2 text-xs cursor-pointer py-0.5">
+                    <label key={item.canonicalKey} className="flex items-center justify-between gap-2 text-xs cursor-pointer py-0.5">
                       <span className="inline-flex items-center gap-2 min-w-0">
                         <input
                           type="checkbox"
@@ -2417,10 +2435,17 @@ export function FinanceView() {
                         />
                         <span className="truncate font-medium text-[#1A241E]">
                           {lang === 'lo' ? ing.nameLo : ing.name}
+                          {item.menuCount > 0 ? (
+                            <span className="ml-1 text-[10px] text-[#526056]">
+                              ({item.menuCount} {lang === 'lo' ? 'ເມນູ' : 'menus'})
+                            </span>
+                          ) : null}
                         </span>
                       </span>
-                      <span className={ing.kitchenStatus === 'out' ? 'text-red-700 font-semibold' : 'text-amber-700'}>
-                        {ing.kitchenStatus === 'out' ? (lang === 'lo' ? 'ໝົດ' : 'Out') : lang === 'lo' ? 'ໃກ້ໝົດ' : 'Low'}
+                      <span className={item.isOut ? 'text-red-700 font-semibold font-mono-num' : 'text-amber-700 font-mono-num'}>
+                        {lang === 'lo'
+                          ? `ຊື້ +${item.toBuyBase.toLocaleString()} ${unitLabel}`
+                          : `Buy +${item.toBuyBase.toLocaleString()} ${unitLabel}`}
                       </span>
                     </label>
                   );

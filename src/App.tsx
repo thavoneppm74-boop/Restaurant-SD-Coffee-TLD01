@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AuthGate } from './components/AuthGate';
+import { BankTransfersDisplayView } from './components/BankTransfersDisplayView';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CustomerDisplayView } from './components/CustomerDisplayView';
 import { DashboardView } from './components/DashboardView';
@@ -9,9 +10,11 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { FinanceView } from './components/FinanceView';
 import { InventoryView } from './components/InventoryView';
 import { KdsView } from './components/KdsView';
+import { LauncherScreen } from './components/LauncherScreen';
 import { LayoutShell } from './components/LayoutShell';
 import { LiveTableBoardView } from './components/LiveTableBoardView';
 import { MembersView } from './components/MembersView';
+import { MenuBoardDisplayView } from './components/MenuBoardDisplayView';
 import { MenuView } from './components/MenuView';
 import { OnlineOrdersView } from './components/OnlineOrdersView';
 import { PosView } from './components/PosView';
@@ -24,6 +27,7 @@ import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
 import { ShareQrModal } from './components/ShareQrModal';
 import { TablesView } from './components/TablesView';
+import { VoiceCounterAssistant } from './components/VoiceCounterAssistant';
 import { NAV_ITEMS } from './constants/i18n';
 import { CafeProvider, useCafe } from './context/CafeContext';
 
@@ -31,6 +35,7 @@ function AppContent() {
   const {
     accessStatus,
     activeView,
+    isLauncherOpen,
     appSurface,
     displayMode,
     displayStation,
@@ -67,6 +72,10 @@ function AppContent() {
             ? createPortal(
                 entry.mode === 'customer' ? (
                   <CustomerDisplayView inDetachedWindow detachedKey={entry.key} />
+                ) : entry.mode === 'bank_transfers' ? (
+                  <BankTransfersDisplayView inDetachedWindow detachedKey={entry.key} />
+                ) : entry.mode === 'menu_board' ? (
+                  <MenuBoardDisplayView inDetachedWindow detachedKey={entry.key} />
                 ) : entry.mode === 'tables' ? (
                   <LiveTableBoardView inDetachedWindow detachedKey={entry.key} />
                 ) : entry.mode === 'online_store' ? (
@@ -86,6 +95,24 @@ function AppContent() {
     return (
       <>
         <CustomerDisplayView />
+        {detachedPortal}
+      </>
+    );
+  }
+
+  if (displayMode === 'bank_transfers') {
+    return (
+      <>
+        <BankTransfersDisplayView />
+        {detachedPortal}
+      </>
+    );
+  }
+
+  if (displayMode === 'menu_board') {
+    return (
+      <>
+        <MenuBoardDisplayView />
         {detachedPortal}
       </>
     );
@@ -160,39 +187,43 @@ function AppContent() {
 
   return (
     <>
-      <LayoutShell>
-        {!canViewActive ? (
-          <div className="surface-card rounded-2xl p-8 text-center text-sm text-[#526056]">
-            {lang === 'lo'
-              ? 'ບັນຊີຂອງທ່ານຍັງບໍ່ມີສິດເຂົ້າເຖິງໜ້ານີ້. ກະລຸນາຕິດຕໍ່ຜູ້ຈັດການ ຫຼື ເຈົ້າຂອງຮ້ານ.'
-              : 'Your account does not have view access to this module.'}
-          </div>
-        ) : (
-          <>
-            {activeView === 'dashboard' && <DashboardView />}
-            {activeView === 'pos' && <PosView />}
-            {activeView === 'tables' && <TablesView />}
-            {activeView === 'kds' && <KdsView />}
-            {activeView === 'menu' && <MenuView />}
-            {activeView === 'recipes' && <RecipesView />}
-            {activeView === 'inventory' && <InventoryView />}
-            {activeView === 'purchasing' && <PurchasingView />}
-            {activeView === 'finance' && <FinanceView />}
-            {activeView === 'employees' && <EmployeesView />}
-            {activeView === 'members' && <MembersView />}
-            {activeView === 'online_orders' && <OnlineOrdersView />}
-            {activeView === 'reports' && <ReportsView />}
-            {activeView === 'settings' && <SettingsView />}
-          </>
-        )}
-      </LayoutShell>
-      <ConfirmModal />
-      <PrintModal />
+      {isLauncherOpen && <LauncherScreen />}
+      <div className={isLauncherOpen ? 'hidden' : 'contents'}>
+        <LayoutShell>
+          {!canViewActive ? (
+            <div className="surface-card rounded-2xl p-8 text-center text-sm text-[#526056]">
+              {lang === 'lo'
+                ? 'ບັນຊີຂອງທ່ານຍັງບໍ່ມີສິດເຂົ້າເຖິງໜ້ານີ້. ກະລຸນາຕິດຕໍ່ຜູ້ຈັດການ ຫຼື ເຈົ້າຂອງຮ້ານ.'
+                : 'Your account does not have view access to this module.'}
+            </div>
+          ) : (
+            <>
+              {activeView === 'dashboard' && <DashboardView />}
+              {activeView === 'pos' && <PosView />}
+              {activeView === 'tables' && <TablesView />}
+              {activeView === 'kds' && <KdsView />}
+              {activeView === 'menu' && <MenuView />}
+              {activeView === 'recipes' && <RecipesView />}
+              {activeView === 'inventory' && <InventoryView />}
+              {activeView === 'purchasing' && <PurchasingView />}
+              {activeView === 'finance' && <FinanceView />}
+              {activeView === 'employees' && <EmployeesView />}
+              {activeView === 'members' && <MembersView />}
+              {activeView === 'online_orders' && <OnlineOrdersView />}
+              {activeView === 'reports' && <ReportsView />}
+              {activeView === 'settings' && <SettingsView />}
+            </>
+          )}
+        </LayoutShell>
+        <ConfirmModal />
+        <PrintModal />
+      </div>
       <ShareQrModal
         open={screenModalState.open}
         initialMode={screenModalState.mode}
         onClose={closeScreenModal}
       />
+      <VoiceCounterAssistant />
       {detachedPortal}
     </>
   );

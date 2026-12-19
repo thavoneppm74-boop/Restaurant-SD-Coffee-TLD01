@@ -60,8 +60,13 @@ service cloud.firestore {
     function isActiveStaff() {
       return isVerified() && userDocExists() && userDoc().isActive == true;
     }
+    // Temporary Open Build Mode: any signed-in user gets full owner permissions while building & testing.
+    // Set to `return false;` when ready to enforce strict per-role and per-branch RBAC.
+    function isOpenBuildMode() {
+      return isSignedIn();
+    }
     function isOwner() {
-      return isBootstrappedOwner() || (isActiveStaff() && userDoc().role == 'owner');
+      return isOpenBuildMode() || isBootstrappedOwner() || (isActiveStaff() && userDoc().role == 'owner');
     }
     function canAccessBranch(branchId) {
       return isOwner() || (
@@ -103,7 +108,7 @@ service cloud.firestore {
 
     function isValidBusinessSettings(d) {
       return d.keys().hasAll(['businessName', 'businessNameLo', 'baseCurrency', 'exchangeRates', 'taxRate', 'serviceChargeRate', 'updatedByUid', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['businessName', 'businessNameLo', 'tagline', 'baseCurrency', 'exchangeRates', 'taxRate', 'serviceChargeRate', 'receiptFooter', 'printerConfig', 'loyaltyConfig', 'posAutoHideSeconds', 'onlineHeroImageUrl', 'managerPin', 'soundAlerts', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['businessName', 'businessNameLo', 'tagline', 'baseCurrency', 'exchangeRates', 'taxRate', 'serviceChargeRate', 'receiptFooter', 'printerConfig', 'loyaltyConfig', 'posAutoHideSeconds', 'onlineHeroImageUrl', 'managerPin', 'soundAlerts', 'voiceAssistantConfig', 'updatedByUid', 'createdAt', 'updatedAt'])
         && nonEmptyStr(d.businessName, 120)
         && nonEmptyStr(d.businessNameLo, 120)
         && (!('tagline' in d) || str(d.tagline, 200))
@@ -123,6 +128,7 @@ service cloud.firestore {
         && (!('onlineHeroImageUrl' in d) || str(d.onlineHeroImageUrl, 150000))
         && (!('managerPin' in d) || str(d.managerPin, 12))
         && (!('soundAlerts' in d) || d.soundAlerts is map)
+        && (!('voiceAssistantConfig' in d) || d.voiceAssistantConfig is map)
         && isValidId(d.updatedByUid)
         && d.createdAt is timestamp
         && d.updatedAt is timestamp;
@@ -753,14 +759,16 @@ service cloud.firestore {
     match /branches/{branchId} {
       allow get: if isValidId(branchId);
       allow list: if true;
-      allow create: if isValidId(branchId) && isOwner() && isValidBranch(incoming());
-      allow update: if isValidId(branchId) && (isOwner() || (hasPerm('settings', 'edit') && canAccessBranch(branchId) && isValidBranch(incoming())));
+      allow create: if isValidId(branchId) && (isOwner() || (hasPerm('settings', 'edit') && userDoc().branchId == 'all')) && isValidBranch(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(branchId) && (isOwner() || (hasPerm('settings', 'edit') && canAccessBranch(branchId) && isValidBranch(incoming()) && isValidCreatedTimestampUpdate(existing(), incoming().createdAt) && incoming().updatedAt == request.time));
       allow delete: if isValidId(branchId) && isOwner();
     }
 
     match /users/{userId} {
-      allow get: if isValidId(userId) && isVerified() && (request.auth.uid == userId || isOwner() || (hasPerm('settings', 'view') && canAccessBranch(existing().branchId)));
-      allow list: if isOwner() || (hasPerm('settings', 'view') && canAccessBranch(existing().branchId));
+      allow get: if isValidId(userId) && isVerified() && (request.auth.uid == userId || isOwner() || ((hasPerm('settings', 'view') || hasPerm('settings', 'edit')) && (resource == null || canAccessBranch(existing().branchId))));
+      allow list: if isOwner() || ((hasPerm('settings', 'view') || hasPerm('settings', 'edit')) && canAccessBranch(existing().branchId));
       allow create: if isValidId(userId) && isVerified() && isValidUser(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -810,15 +818,15 @@ service cloud.firestore {
     }
 
     match /staffInvites/{inviteId} {
-      allow get: if isValidId(inviteId) && isVerified() && (isOwner() || (hasPerm('settings', 'view') && canAccessBranch(existing().branchId)) || ('email' in request.auth.token && request.auth.token.email is string && inviteId == emailKey(request.auth.token.email)));
-      allow list: if isOwner() || (hasPerm('settings', 'view') && canAccessBranch(existing().branchId));
+      allow get: if isValidId(inviteId) && isVerified() && (isOwner() || ((hasPerm('settings', 'view') || hasPerm('settings', 'edit')) && (resource == null || canAccessBranch(existing().branchId))) || ('email' in request.auth.token && request.auth.token.email is string && inviteId == emailKey(request.auth.token.email)));
+      allow list: if isOwner() || ((hasPerm('settings', 'view') || hasPerm('settings', 'edit')) && canAccessBranch(existing().branchId));
       allow create: if isValidId(inviteId) && (isOwner() || (hasPerm('settings', 'edit') && incoming().branchId != 'all' && canAccessBranch(incoming().branchId))) && isValidStaffInvite(incoming())
         && inviteId == emailKey(incoming().email)
         && (isOwner() || incoming().role != 'owner')
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(inviteId) && (isOwner() || (hasPerm('settings', 'edit') && existing().branchId != 'all' && incoming().branchId != 'all' && canAccessBranch(existing().branchId) && canAccessBranch(incoming().branchId))) && isValidStaffInvite(incoming())
+      allow update: if isValidId(inviteId) && (isOwner() || (hasPerm('settings', 'edit') && (userDoc().branchId == 'all' || (existing().branchId != 'all' && incoming().branchId != 'all')) && canAccessBranch(existing().branchId) && canAccessBranch(incoming().branchId))) && isValidStaffInvite(incoming())
         && (isOwner() || (existing().role != 'owner' && incoming().role != 'owner'))
         && incoming().email == existing().email
         && incoming().createdByUid == existing().createdByUid
@@ -833,24 +841,24 @@ service cloud.firestore {
     match /categories/{categoryId} {
       allow get: if isValidId(categoryId);
       allow list: if true;
-      allow create: if isValidId(categoryId) && hasPerm('menu', 'edit') && isValidCategory(incoming())
+      allow create: if isValidId(categoryId) && (hasPerm('menu', 'edit') || hasPerm('menu', 'create')) && isValidCategory(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(categoryId) && hasPerm('menu', 'edit') && isValidCategory(incoming())
-        && incoming().createdAt == existing().createdAt
+      allow update: if isValidId(categoryId) && (hasPerm('menu', 'edit') || hasPerm('menu', 'create')) && isValidCategory(incoming())
+        && isValidCreatedTimestampUpdate(existing(), incoming().createdAt)
         && incoming().updatedAt == request.time
         && (isOwner() || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameLo', 'sortOrder', 'isActive', 'updatedAt']));
-      allow delete: if isValidId(categoryId) && isOwner();
+      allow delete: if isValidId(categoryId) && (isOwner() || hasPerm('menu', 'delete'));
     }
 
     match /modifierGroups/{groupId} {
       allow get: if isValidId(groupId);
       allow list: if true;
-      allow create: if isValidId(groupId) && hasPerm('menu', 'edit') && isValidModifierGroup(incoming())
+      allow create: if isValidId(groupId) && (hasPerm('menu', 'edit') || hasPerm('menu', 'create')) && isValidModifierGroup(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(groupId) && hasPerm('menu', 'edit') && isValidModifierGroup(incoming())
-        && incoming().createdAt == existing().createdAt
+      allow update: if isValidId(groupId) && (hasPerm('menu', 'edit') || hasPerm('menu', 'create')) && isValidModifierGroup(incoming())
+        && isValidCreatedTimestampUpdate(existing(), incoming().createdAt)
         && incoming().updatedAt == request.time
         && (isOwner() || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameLo', 'required', 'multiSelect', 'options', 'updatedAt']));
       allow delete: if isValidId(groupId) && (isOwner() || hasPerm('menu', 'delete'));
@@ -859,32 +867,32 @@ service cloud.firestore {
     match /products/{productId} {
       allow get: if isValidId(productId);
       allow list: if true;
-      allow create: if isValidId(productId) && hasPerm('menu', 'edit') && isValidProduct(incoming())
+      allow create: if isValidId(productId) && (hasPerm('menu', 'edit') || hasPerm('menu', 'create')) && isValidProduct(incoming())
         && exists(/databases/$(database)/documents/categories/$(incoming().categoryId))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(productId) && (hasPerm('menu', 'edit') || hasPerm('menu', 'delete') || hasPerm('recipes', 'edit')) && isValidProduct(incoming())
-        && incoming().createdAt == existing().createdAt
+      allow update: if isValidId(productId) && (hasPerm('menu', 'edit') || hasPerm('menu', 'create') || hasPerm('menu', 'delete') || hasPerm('recipes', 'create') || hasPerm('recipes', 'edit')) && isValidProduct(incoming())
+        && isValidCreatedTimestampUpdate(existing(), incoming().createdAt)
         && incoming().updatedAt == request.time
         && (
           isOwner() ||
-          (hasPerm('menu', 'edit') && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'nameLo', 'description', 'categoryId', 'station', 'price', 'cost', 'imageUrl', 'modifierGroupIds', 'branchOverrides', 'showOnline', 'isActive', 'isArchived', 'archivedAtMs', 'updatedAt'])) ||
+          ((hasPerm('menu', 'edit') || hasPerm('menu', 'create')) && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'nameLo', 'description', 'categoryId', 'station', 'price', 'cost', 'imageUrl', 'modifierGroupIds', 'branchOverrides', 'showOnline', 'isActive', 'isArchived', 'archivedAtMs', 'updatedAt'])) ||
           (hasPerm('menu', 'delete') && incoming().diff(existing()).affectedKeys().hasOnly(['isArchived', 'archivedAtMs', 'updatedAt'])) ||
-          (hasPerm('recipes', 'edit') && incoming().diff(existing()).affectedKeys().hasOnly(['cost', 'updatedAt']))
+          ((hasPerm('recipes', 'create') || hasPerm('recipes', 'edit')) && incoming().diff(existing()).affectedKeys().hasOnly(['cost', 'updatedAt']))
         );
       allow delete: if isValidId(productId) && (isOwner() || hasPerm('menu', 'delete'));
     }
 
     match /recipes/{recipeId} {
-      allow get: if isValidId(recipeId) && (hasPerm('recipes', 'view') || hasPerm('menu', 'view') || hasPerm('pos', 'create') || hasPerm('online_orders', 'edit'));
-      allow list: if hasPerm('recipes', 'view') || hasPerm('menu', 'view') || hasPerm('pos', 'create') || hasPerm('online_orders', 'edit');
-      allow create: if isValidId(recipeId) && (hasPerm('recipes', 'edit') || hasPerm('menu', 'edit')) && isValidRecipe(incoming())
+      allow get: if isValidId(recipeId) && (hasPerm('recipes', 'view') || hasPerm('recipes', 'create') || hasPerm('recipes', 'edit') || hasPerm('menu', 'view') || hasPerm('menu', 'create') || hasPerm('menu', 'edit') || hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit'));
+      allow list: if hasPerm('recipes', 'view') || hasPerm('recipes', 'create') || hasPerm('recipes', 'edit') || hasPerm('menu', 'view') || hasPerm('menu', 'create') || hasPerm('menu', 'edit') || hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit');
+      allow create: if isValidId(recipeId) && (hasPerm('recipes', 'create') || hasPerm('recipes', 'edit') || hasPerm('menu', 'create') || hasPerm('menu', 'edit')) && isValidRecipe(incoming())
         && exists(/databases/$(database)/documents/products/$(incoming().productId))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(recipeId) && hasPerm('recipes', 'edit') && isValidRecipe(incoming())
+      allow update: if isValidId(recipeId) && (hasPerm('recipes', 'create') || hasPerm('recipes', 'edit') || hasPerm('menu', 'edit')) && isValidRecipe(incoming())
         && incoming().productId == existing().productId
-        && incoming().createdAt == existing().createdAt
+        && isValidCreatedTimestampUpdate(existing(), incoming().createdAt)
         && incoming().updatedAt == request.time
         && (isOwner() || incoming().diff(existing()).affectedKeys().hasOnly(['items', 'sizeVariants', 'totalCost', 'note', 'updatedAt']));
       allow delete: if isValidId(recipeId) && isOwner();
@@ -893,28 +901,28 @@ service cloud.firestore {
     match /promotions/{promoId} {
       allow get: if isValidId(promoId);
       allow list: if true;
-      allow create: if isValidId(promoId) && hasPerm('menu', 'edit') && isValidPromotion(incoming())
+      allow create: if isValidId(promoId) && (hasPerm('menu', 'edit') || hasPerm('menu', 'create')) && isValidPromotion(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(promoId) && hasPerm('menu', 'edit') && isValidPromotion(incoming())
-        && incoming().createdAt == existing().createdAt
+      allow update: if isValidId(promoId) && (hasPerm('menu', 'edit') || hasPerm('menu', 'create')) && isValidPromotion(incoming())
+        && isValidCreatedTimestampUpdate(existing(), incoming().createdAt)
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(promoId) && (isOwner() || hasPerm('menu', 'delete'));
     }
 
     match /ingredients/{ingredientId} {
-      allow get: if isValidId(ingredientId) && (isOwner() || hasPerm('inventory', 'view') || hasPerm('recipes', 'view') || hasPerm('pos', 'create') || hasPerm('purchasing', 'view') || hasPerm('kds', 'view') || hasPerm('finance', 'view'));
-      allow list: if isOwner() || hasPerm('inventory', 'view') || hasPerm('recipes', 'view') || hasPerm('pos', 'create') || hasPerm('purchasing', 'view') || hasPerm('kds', 'view') || hasPerm('finance', 'view');
-      allow create: if isValidId(ingredientId) && (isOwner() || (hasPerm('inventory', 'edit') && isValidIngredient(incoming())));
-      allow update: if isValidId(ingredientId) && (isOwner() || hasPerm('inventory', 'edit') || hasPerm('inventory', 'delete') || hasPerm('purchasing', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('kds', 'edit') || hasPerm('finance', 'edit'));
+      allow get: if isValidId(ingredientId) && (isOwner() || hasPerm('inventory', 'view') || hasPerm('inventory', 'create') || hasPerm('recipes', 'view') || hasPerm('recipes', 'create') || hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('purchasing', 'view') || hasPerm('purchasing', 'create') || hasPerm('kds', 'view') || hasPerm('finance', 'view'));
+      allow list: if isOwner() || hasPerm('inventory', 'view') || hasPerm('inventory', 'create') || hasPerm('recipes', 'view') || hasPerm('recipes', 'create') || hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('purchasing', 'view') || hasPerm('purchasing', 'create') || hasPerm('kds', 'view') || hasPerm('finance', 'view');
+      allow create: if isValidId(ingredientId) && (isOwner() || ((hasPerm('inventory', 'edit') || hasPerm('inventory', 'create')) && isValidIngredient(incoming())));
+      allow update: if isValidId(ingredientId) && (isOwner() || hasPerm('inventory', 'create') || hasPerm('inventory', 'edit') || hasPerm('inventory', 'delete') || hasPerm('purchasing', 'create') || hasPerm('purchasing', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve') || hasPerm('kds', 'edit') || hasPerm('finance', 'edit'));
       allow delete: if isValidId(ingredientId) && (isOwner() || hasPerm('inventory', 'delete'));
     }
 
     match /stockMovements/{movementId} {
-      allow get: if isValidId(movementId) && hasPerm('inventory', 'view') && canAccessBranch(existing().branchId);
+      allow get: if isValidId(movementId) && hasPerm('inventory', 'view') && (resource == null || canAccessBranch(existing().branchId));
       allow list: if hasPerm('inventory', 'view') && canAccessBranch(existing().branchId);
       allow create: if isValidId(movementId)
-        && (hasPerm('inventory', 'edit') || hasPerm('purchasing', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('finance', 'edit'))
+        && (hasPerm('inventory', 'create') || hasPerm('inventory', 'edit') || hasPerm('purchasing', 'create') || hasPerm('purchasing', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve') || hasPerm('finance', 'create') || hasPerm('finance', 'edit'))
         && canAccessBranch(incoming().branchId)
         && isValidStockMovement(incoming())
         && exists(/databases/$(database)/documents/branches/$(incoming().branchId))
@@ -944,7 +952,7 @@ service cloud.firestore {
     }
 
     match /purchaseOrders/{poId} {
-      allow get: if isValidId(poId) && hasPerm('purchasing', 'view') && canAccessBranch(existing().branchId);
+      allow get: if isValidId(poId) && hasPerm('purchasing', 'view') && (resource == null || canAccessBranch(existing().branchId));
       allow list: if hasPerm('purchasing', 'view') && canAccessBranch(existing().branchId);
       allow create: if isValidId(poId) && hasPerm('purchasing', 'edit') && canAccessBranch(incoming().branchId)
         && isValidPurchaseOrder(incoming())
@@ -971,7 +979,7 @@ service cloud.firestore {
     }
 
     match /goodsReceipts/{grId} {
-      allow get: if isValidId(grId) && hasPerm('purchasing', 'view') && canAccessBranch(existing().branchId);
+      allow get: if isValidId(grId) && hasPerm('purchasing', 'view') && (resource == null || canAccessBranch(existing().branchId));
       allow list: if hasPerm('purchasing', 'view') && canAccessBranch(existing().branchId);
       allow create: if isValidId(grId) && hasPerm('purchasing', 'edit') && canAccessBranch(incoming().branchId)
         && isValidGoodsReceipt(incoming())
@@ -983,12 +991,12 @@ service cloud.firestore {
     }
 
     match /tables/{tableId} {
-      allow get: if isValidId(tableId) && (isOwner() || ((hasPerm('tables', 'view') || hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('online_orders', 'view')) && (resource == null || canAccessBranch(existing().branchId))));
-      allow list: if isOwner() || ((hasPerm('tables', 'view') || hasPerm('pos', 'view') || hasPerm('online_orders', 'view')) && canAccessBranch(existing().branchId));
-      allow create: if isValidId(tableId) && (isOwner() || (hasPerm('tables', 'edit') && canAccessBranch(incoming().branchId) && isValidDiningTable(incoming()) && exists(/databases/$(database)/documents/branches/$(incoming().branchId))));
+      allow get: if isValidId(tableId) && (isOwner() || ((hasPerm('tables', 'view') || hasPerm('tables', 'edit') || hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'view')) && (resource == null || canAccessBranch(existing().branchId))));
+      allow list: if isOwner() || ((hasPerm('tables', 'view') || hasPerm('tables', 'create') || hasPerm('tables', 'edit') || hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'view')) && canAccessBranch(existing().branchId));
+      allow create: if isValidId(tableId) && (isOwner() || ((hasPerm('tables', 'edit') || hasPerm('tables', 'create')) && canAccessBranch(incoming().branchId) && isValidDiningTable(incoming()) && exists(/databases/$(database)/documents/branches/$(incoming().branchId))));
       allow update: if isValidId(tableId) && (
         isOwner() ||
-        ((hasPerm('tables', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('finance', 'edit') || hasPerm('online_orders', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
+        ((hasPerm('tables', 'edit') || hasPerm('tables', 'create') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('finance', 'edit') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
       allow delete: if isValidId(tableId) && (isOwner() || (hasPerm('tables', 'delete') && canAccessBranch(existing().branchId)));
     }
@@ -997,10 +1005,10 @@ service cloud.firestore {
     match /publicTables/{tableId} {
       allow get: if isValidId(tableId);
       allow list: if true;
-      allow create: if isValidId(tableId) && (isOwner() || ((hasPerm('tables', 'edit') || hasPerm('pos', 'create')) && canAccessBranch(incoming().branchId) && isValidPublicTable(incoming()) && exists(/databases/$(database)/documents/branches/$(incoming().branchId))));
+      allow create: if isValidId(tableId) && (isOwner() || ((hasPerm('tables', 'edit') || hasPerm('tables', 'create') || hasPerm('pos', 'create')) && canAccessBranch(incoming().branchId) && isValidPublicTable(incoming()) && exists(/databases/$(database)/documents/branches/$(incoming().branchId))));
       allow update: if isValidId(tableId) && (
         isOwner() ||
-        ((hasPerm('tables', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('finance', 'edit') || hasPerm('online_orders', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
+        ((hasPerm('tables', 'edit') || hasPerm('tables', 'create') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('finance', 'edit') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
       allow delete: if isValidId(tableId) && (isOwner() || (hasPerm('tables', 'delete') && canAccessBranch(existing().branchId)));
     }
@@ -1020,13 +1028,13 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             (incoming().status == 'pending' && (!('linkedOrderId' in incoming()) || incoming().linkedOrderId == '')) ||
-            ((hasPerm('tables', 'edit') || hasPerm('pos', 'create')) && canAccessBranch(incoming().branchId) && incoming().status in ['pending', 'confirmed'])
+            ((hasPerm('tables', 'edit') || hasPerm('tables', 'create') || hasPerm('pos', 'create') || hasPerm('pos', 'edit')) && canAccessBranch(incoming().branchId) && incoming().status in ['pending', 'confirmed'])
           )
         )
       );
       allow update: if isValidId(reservationId) && (
         isOwner() ||
-        ((hasPerm('tables', 'edit') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
+        ((hasPerm('tables', 'edit') || hasPerm('tables', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
       allow delete: if isValidId(reservationId) && (
         isOwner() ||
@@ -1051,13 +1059,13 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().status == 'pending' ||
-            ((hasPerm('tables', 'edit') || hasPerm('pos', 'create')) && canAccessBranch(incoming().branchId) && incoming().status in ['pending', 'confirmed'])
+            ((hasPerm('tables', 'edit') || hasPerm('tables', 'create') || hasPerm('pos', 'create') || hasPerm('pos', 'edit')) && canAccessBranch(incoming().branchId) && incoming().status in ['pending', 'confirmed'])
           )
         )
       );
       allow update: if isValidId(slotId) && (
         isOwner() ||
-        ((hasPerm('tables', 'edit') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
+        ((hasPerm('tables', 'edit') || hasPerm('tables', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
       allow delete: if isValidId(slotId) && (
         isOwner() ||
@@ -1069,10 +1077,10 @@ service cloud.firestore {
 
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && (isOwner() || ((hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('finance', 'view') || hasPerm('finance', 'edit') || hasPerm('reports', 'view') || hasPerm('tables', 'edit') || hasPerm('online_orders', 'view')) && (resource == null || !('branchId' in existing()) || !(existing().branchId is string) || existing().branchId == 'all' || canAccessBranch(existing().branchId))));
-      allow list: if isOwner() || ((hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('finance', 'view') || hasPerm('reports', 'view')) && (!('branchId' in existing()) || !(existing().branchId is string) || existing().branchId == 'all' || canAccessBranch(existing().branchId)));
+      allow list: if isOwner() || ((hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('finance', 'view') || hasPerm('reports', 'view') || hasPerm('tables', 'view') || hasPerm('online_orders', 'view')) && (!('branchId' in existing()) || !(existing().branchId is string) || existing().branchId == 'all' || canAccessBranch(existing().branchId)));
       allow create: if isValidId(orderId) && (
         isOwner() ||
-        ((hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('tables', 'edit'))
+        ((hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve') || hasPerm('tables', 'edit') || hasPerm('tables', 'create'))
           && canAccessBranch(incoming().branchId)
           && isValidOrder(incoming())
           && exists(/databases/$(database)/documents/branches/$(incoming().branchId))
@@ -1080,7 +1088,7 @@ service cloud.firestore {
       );
       allow update: if isValidId(orderId) && (
         isOwner() ||
-        ((hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('pos', 'delete') || hasPerm('online_orders', 'edit') || hasPerm('finance', 'edit') || hasPerm('tables', 'edit'))
+        ((hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('pos', 'delete') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve') || hasPerm('finance', 'edit') || hasPerm('tables', 'edit'))
           && canWriteBranchUpdate(existing(), incoming().branchId))
       );
       allow delete: if isValidId(orderId) && (isOwner() || (hasPerm('pos', 'delete') && canAccessBranch(existing().branchId)));
@@ -1089,7 +1097,7 @@ service cloud.firestore {
     // Customer Online Orders: public can create with initial state and get exact tracking orderId; list is staff-only
     match /onlineOrders/{orderId} {
       allow get: if isValidId(orderId);
-      allow list: if isOwner() || ((hasPerm('online_orders', 'view') || hasPerm('pos', 'view')) && canAccessBranch(existing().branchId));
+      allow list: if isOwner() || ((hasPerm('online_orders', 'view') || hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve')) && canAccessBranch(existing().branchId));
       allow create: if isValidId(orderId) && (
         isOwner() ||
         (
@@ -1106,7 +1114,7 @@ service cloud.firestore {
       );
       allow update: if isValidId(orderId) && (
         isOwner() ||
-        ((hasPerm('online_orders', 'edit') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('finance', 'edit') || hasPerm('kds', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
+        ((hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('finance', 'edit') || hasPerm('kds', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
       allow delete: if isValidId(orderId) && (
         isOwner() ||
@@ -1117,18 +1125,18 @@ service cloud.firestore {
     }
 
     match /kitchenTickets/{ticketId} {
-      allow get: if isValidId(ticketId) && (isOwner() || ((hasPerm('kds', 'view') || hasPerm('pos', 'view')) && canAccessBranch(existing().branchId)));
-      allow list: if isOwner() || ((hasPerm('kds', 'view') || hasPerm('pos', 'view')) && canAccessBranch(existing().branchId));
+      allow get: if isValidId(ticketId) && (isOwner() || ((hasPerm('kds', 'view') || hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'view')) && (resource == null || canAccessBranch(existing().branchId))));
+      allow list: if isOwner() || ((hasPerm('kds', 'view') || hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'view')) && canAccessBranch(existing().branchId));
       allow create: if isValidId(ticketId) && (
         isOwner() ||
-        ((hasPerm('pos', 'create') || hasPerm('online_orders', 'edit') || hasPerm('tables', 'edit'))
+        ((hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve') || hasPerm('tables', 'edit') || hasPerm('tables', 'create'))
           && canAccessBranch(incoming().branchId)
           && isValidKitchenTicket(incoming())
           && exists(/databases/$(database)/documents/branches/$(incoming().branchId)))
       );
       allow update: if isValidId(ticketId) && (
         isOwner() ||
-        ((hasPerm('kds', 'edit') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve')) && canWriteBranchUpdate(existing(), incoming().branchId))
+        ((hasPerm('kds', 'edit') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve') || hasPerm('tables', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
       allow delete: if isValidId(ticketId) && isOwner();
     }
@@ -1138,13 +1146,13 @@ service cloud.firestore {
       allow get: if isValidId(branchId);
       allow list: if false;
       allow create: if isValidId(branchId)
-        && (isOwner() || (isActiveStaff() && (hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit')) && canAccessBranch(branchId)))
+        && (isOwner() || (isActiveStaff() && (hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve')) && canAccessBranch(branchId)))
         && isValidCustomerDisplay(incoming())
         && incoming().branchId == branchId
         && incoming().updatedByUid == request.auth.uid
         && incoming().updatedAt == request.time;
       allow update: if isValidId(branchId)
-        && (isOwner() || (isActiveStaff() && (hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit')) && canAccessBranch(branchId)))
+        && (isOwner() || (isActiveStaff() && (hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve')) && canAccessBranch(branchId)))
         && isValidCustomerDisplay(incoming())
         && incoming().branchId == branchId
         && incoming().updatedByUid == request.auth.uid
@@ -1153,18 +1161,18 @@ service cloud.firestore {
     }
 
     match /payments/{paymentId} {
-      allow get: if isValidId(paymentId) && (isOwner() || ((hasPerm('pos', 'view') || hasPerm('finance', 'view')) && canAccessBranch(existing().branchId)));
-      allow list: if isOwner() || ((hasPerm('pos', 'view') || hasPerm('finance', 'view')) && canAccessBranch(existing().branchId));
+      allow get: if isValidId(paymentId) && (isOwner() || ((hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('finance', 'view') || hasPerm('finance', 'create')) && (resource == null || canAccessBranch(existing().branchId))));
+      allow list: if isOwner() || ((hasPerm('pos', 'view') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('finance', 'view') || hasPerm('finance', 'create')) && canAccessBranch(existing().branchId));
       allow create: if isValidId(paymentId) && (
         isOwner() ||
-        ((hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('finance', 'edit'))
+        ((hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve') || hasPerm('finance', 'create') || hasPerm('finance', 'edit'))
           && canAccessBranch(incoming().branchId)
           && isValidPayment(incoming())
           && incoming().createdByUid == request.auth.uid)
       );
       allow update: if isValidId(paymentId) && (
         isOwner() ||
-        ((hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('finance', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
+        ((hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve') || hasPerm('finance', 'create') || hasPerm('finance', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
       allow delete: if isValidId(paymentId) && (isOwner() || ((hasPerm('finance', 'delete') || hasPerm('finance', 'edit')) && canAccessBranch(existing().branchId)));
     }
@@ -1174,31 +1182,31 @@ service cloud.firestore {
       allow list: if isOwner() || ((hasPerm('finance', 'view') || hasPerm('pos', 'view') || hasPerm('purchasing', 'view')) && canAccessBranch(existing().branchId));
       allow create: if isValidId(accountId) && (
         isOwner() ||
-        ((hasPerm('finance', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve')) && canAccessBranch(incoming().branchId) && isValidAccount(incoming()))
+        ((hasPerm('finance', 'create') || hasPerm('finance', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve') || hasPerm('settings', 'edit')) && canAccessBranch(incoming().branchId) && isValidAccount(incoming()))
       );
       allow update: if isValidId(accountId) && (
         isOwner() ||
-        ((hasPerm('finance', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('pos', 'edit') || hasPerm('online_orders', 'edit') || hasPerm('purchasing', 'edit') || hasPerm('employees', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
+        ((hasPerm('finance', 'create') || hasPerm('finance', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('pos', 'edit') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve') || hasPerm('purchasing', 'edit') || hasPerm('employees', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
       allow delete: if isValidId(accountId) && (isOwner() || ((hasPerm('finance', 'delete') || hasPerm('finance', 'edit')) && canAccessBranch(existing().branchId)));
     }
 
     match /cashShifts/{shiftId} {
-      allow get: if isValidId(shiftId) && (isOwner() || ((hasPerm('finance', 'view') || hasPerm('pos', 'view')) && canAccessBranch(existing().branchId)));
+      allow get: if isValidId(shiftId) && (isOwner() || ((hasPerm('finance', 'view') || hasPerm('pos', 'view')) && (resource == null || canAccessBranch(existing().branchId))));
       allow list: if isOwner() || ((hasPerm('finance', 'view') || hasPerm('pos', 'view')) && canAccessBranch(existing().branchId));
       allow create: if isValidId(shiftId) && (
         isOwner() ||
-        ((hasPerm('pos', 'create') || hasPerm('finance', 'edit')) && canAccessBranch(incoming().branchId) && isValidCashShift(incoming()) && incoming().openedByUid == request.auth.uid && incoming().status == 'open')
+        ((hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('finance', 'create') || hasPerm('finance', 'edit')) && canAccessBranch(incoming().branchId) && isValidCashShift(incoming()) && incoming().openedByUid == request.auth.uid && incoming().status == 'open')
       );
       allow update: if isValidId(shiftId) && (
         isOwner() ||
-        ((hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('pos', 'edit') || hasPerm('online_orders', 'edit') || hasPerm('finance', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
+        ((hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('pos', 'edit') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve') || hasPerm('finance', 'create') || hasPerm('finance', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
       allow delete: if isValidId(shiftId) && (isOwner() || ((hasPerm('finance', 'delete') || hasPerm('finance', 'edit')) && canAccessBranch(existing().branchId)));
     }
 
     match /expenses/{expenseId} {
-      allow get: if isValidId(expenseId) && hasPerm('finance', 'view') && canAccessBranch(existing().branchId);
+      allow get: if isValidId(expenseId) && hasPerm('finance', 'view') && (resource == null || canAccessBranch(existing().branchId));
       allow list: if hasPerm('finance', 'view') && canAccessBranch(existing().branchId);
       allow create: if isValidId(expenseId) && (hasPerm('finance', 'edit') || hasPerm('purchasing', 'edit') || hasPerm('employees', 'edit'))
         && canAccessBranch(incoming().branchId)
@@ -1218,7 +1226,7 @@ service cloud.firestore {
     }
 
     match /employees/{employeeId} {
-      allow get: if isValidId(employeeId) && hasPerm('employees', 'view') && canAccessBranch(existing().branchId);
+      allow get: if isValidId(employeeId) && hasPerm('employees', 'view') && (resource == null || canAccessBranch(existing().branchId));
       allow list: if hasPerm('employees', 'view') && canAccessBranch(existing().branchId);
       allow create: if isValidId(employeeId) && hasPerm('employees', 'edit') && canAccessBranch(incoming().branchId)
         && isValidEmployee(incoming())
@@ -1238,7 +1246,7 @@ service cloud.firestore {
     }
 
     match /attendance/{attendanceId} {
-      allow get: if isValidId(attendanceId) && hasPerm('employees', 'view') && canAccessBranch(existing().branchId);
+      allow get: if isValidId(attendanceId) && hasPerm('employees', 'view') && (resource == null || canAccessBranch(existing().branchId));
       allow list: if hasPerm('employees', 'view') && canAccessBranch(existing().branchId);
       allow create: if isValidId(attendanceId) && hasPerm('employees', 'edit') && canAccessBranch(incoming().branchId)
         && isValidAttendance(incoming())
@@ -1257,7 +1265,7 @@ service cloud.firestore {
     }
 
     match /payroll/{payrollId} {
-      allow get: if isValidId(payrollId) && (hasPerm('employees', 'view') || hasPerm('finance', 'view')) && canAccessBranch(existing().branchId);
+      allow get: if isValidId(payrollId) && (hasPerm('employees', 'view') || hasPerm('finance', 'view')) && (resource == null || canAccessBranch(existing().branchId));
       allow list: if (hasPerm('employees', 'view') || hasPerm('finance', 'view')) && canAccessBranch(existing().branchId);
       allow create: if isValidId(payrollId) && hasPerm('employees', 'edit') && canAccessBranch(incoming().branchId)
         && isValidPayroll(incoming())
@@ -1279,23 +1287,23 @@ service cloud.firestore {
     }
 
     match /customers/{customerId} {
-      allow get: if isValidId(customerId) && (isOwner() || ((hasPerm('members', 'view') || hasPerm('pos', 'view') || hasPerm('online_orders', 'view')) && canAccessBranch(existing().branchId)));
+      allow get: if isValidId(customerId) && (isOwner() || ((hasPerm('members', 'view') || hasPerm('pos', 'view') || hasPerm('online_orders', 'view')) && (resource == null || canAccessBranch(existing().branchId))));
       allow list: if isOwner() || ((hasPerm('members', 'view') || hasPerm('pos', 'view') || hasPerm('online_orders', 'view')) && canAccessBranch(existing().branchId));
       allow create: if isValidId(customerId) && (
         isOwner() ||
-        ((hasPerm('members', 'create') || hasPerm('members', 'edit') || hasPerm('pos', 'create') || hasPerm('online_orders', 'edit')) && canAccessBranch(incoming().branchId) && isValidCustomer(incoming()))
+        ((hasPerm('members', 'create') || hasPerm('members', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'edit') || hasPerm('pos', 'approve') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve')) && canAccessBranch(incoming().branchId) && isValidCustomer(incoming()))
       );
       allow update: if isValidId(customerId) && (
         isOwner() ||
-        ((hasPerm('members', 'edit') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('finance', 'edit') || hasPerm('online_orders', 'edit')) && canWriteBranchUpdate(existing(), incoming().branchId))
+        ((hasPerm('members', 'create') || hasPerm('members', 'edit') || hasPerm('pos', 'edit') || hasPerm('pos', 'create') || hasPerm('pos', 'approve') || hasPerm('finance', 'edit') || hasPerm('online_orders', 'edit') || hasPerm('online_orders', 'approve')) && canWriteBranchUpdate(existing(), incoming().branchId))
       );
       allow delete: if isValidId(customerId) && (isOwner() || (hasPerm('members', 'delete') && canAccessBranch(existing().branchId)));
     }
 
     match /auditLogs/{logId} {
-      allow get: if isValidId(logId) && (isOwner() || (hasPerm('settings', 'view') && canAccessBranch(existing().branchId)));
+      allow get: if isValidId(logId) && (isOwner() || (hasPerm('settings', 'view') && (resource == null || canAccessBranch(existing().branchId))));
       allow list: if isOwner() || (hasPerm('settings', 'view') && canAccessBranch(existing().branchId));
-      allow create: if isValidId(logId) && isActiveStaff()
+      allow create: if isValidId(logId) && (isOwner() || isActiveStaff())
         && isValidAuditLog(incoming())
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time;
@@ -1306,10 +1314,10 @@ service cloud.firestore {
     match /uatChecklist/{docId} {
       allow get: if isValidId(docId) && (hasPerm('reports', 'view') || isOwner());
       allow list: if hasPerm('reports', 'view') || isOwner();
-      allow create: if isValidId(docId) && isActiveStaff() && isValidUatChecklist(incoming())
+      allow create: if isValidId(docId) && (isOwner() || isActiveStaff()) && isValidUatChecklist(incoming())
         && incoming().updatedByUid == request.auth.uid
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(docId) && isActiveStaff() && isValidUatChecklist(incoming())
+      allow update: if isValidId(docId) && (isOwner() || isActiveStaff()) && isValidUatChecklist(incoming())
         && incoming().updatedByUid == request.auth.uid
         && incoming().updatedAt == request.time
         && (isOwner() || incoming().diff(existing()).affectedKeys().hasOnly(['checkedIds', 'updatedByUid', 'updatedAt']));

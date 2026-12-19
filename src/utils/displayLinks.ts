@@ -1,6 +1,14 @@
 import type { DisplayScreenMode, DisplayStationParam } from '../types/cafe';
 
-export type ShareScreenKey = 'customer' | 'staff' | 'cfd' | 'kds_kitchen' | 'kds_bar' | 'tables_tv';
+export type ShareScreenKey =
+  | 'customer'
+  | 'staff'
+  | 'cfd'
+  | 'kds_kitchen'
+  | 'kds_bar'
+  | 'tables_tv'
+  | 'bank_transfers'
+  | 'menu_board';
 
 export const AI_STUDIO_PUBLISHED_URL =
   'https://ais-pre-t64ymhg6s4ypp2nk6xfuvu-1023301330923.asia-southeast1.run.app';
@@ -159,6 +167,10 @@ export function buildDisplayPath(key: ShareScreenKey, branchId?: string): string
       return `/?display=kds&station=bar_dessert${brParam}`;
     case 'tables_tv':
       return `/?display=tables${brParam}`;
+    case 'bank_transfers':
+      return `/?display=bank_transfers${brParam}`;
+    case 'menu_board':
+      return `/?display=menu_board${brParam}`;
   }
 }
 
@@ -175,6 +187,10 @@ export function shareKeyToDisplayParams(key: ShareScreenKey): {
       return { mode: 'kds', station: 'bar_dessert' };
     case 'tables_tv':
       return { mode: 'tables', station: 'all' };
+    case 'bank_transfers':
+      return { mode: 'bank_transfers', station: 'all' };
+    case 'menu_board':
+      return { mode: 'menu_board', station: 'all' };
     default:
       return { mode: 'none', station: 'all' };
   }

@@ -22,6 +22,8 @@ export function PrintModal() {
     );
   const bizName = lang === 'lo' ? settings.businessNameLo || settings.businessName : settings.businessName;
   const branchName = lang === 'lo' ? branch?.nameLo || branch?.name : branch?.name || branch?.nameLo;
+  const receiptWidth = settings.printerConfig?.receiptWidth === '58mm' ? '58mm' : '80mm';
+  const thermalWidthClass = receiptWidth === '58mm' ? 'max-w-[215px] print:max-w-[54mm] text-[11px]' : 'max-w-[300px] print:max-w-[76mm]';
 
   const handleConfirmComplete = async (withPrint: boolean) => {
     if (withPrint) {
@@ -79,7 +81,7 @@ export function PrintModal() {
       <div className="print-only-container font-mono-num text-xs text-black space-y-3">
         {/* Thermal Receipt or Pre-payment Statement */}
         {(printModal.kind === 'receipt' || printModal.kind === 'statement') && printModal.order && (
-          <div className="max-w-[300px] mx-auto space-y-2.5">
+          <div className={`${thermalWidthClass} mx-auto space-y-2.5`}>
             <div className="text-center border-b border-dashed border-neutral-400 pb-2">
               <div className="text-sm font-bold">{bizName}</div>
               <div className="text-[11px]">{branchName}</div>
@@ -242,7 +244,7 @@ export function PrintModal() {
 
         {/* Kitchen / Bar Ticket */}
         {printModal.kind === 'kitchen_ticket' && printModal.ticket && (
-          <div className="max-w-[300px] mx-auto space-y-2.5">
+          <div className={`${thermalWidthClass} mx-auto space-y-2.5`}>
             <div className="text-center border-b-2 border-black pb-2">
               <div className="text-base font-bold uppercase">
                 {lang === 'lo'

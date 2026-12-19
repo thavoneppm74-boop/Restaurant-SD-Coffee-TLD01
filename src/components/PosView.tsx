@@ -175,6 +175,7 @@ export function PosView() {
     publishCustomerDisplay,
     posRequestedTableId,
     setPosRequestedTableId,
+    setModuleUnsaved,
     confirm,
     showToast,
   } = useCafe();
@@ -196,9 +197,9 @@ export function PosView() {
   const [orderCurrency, setOrderCurrency] = useState<CurrencyCode>(displayCurrency || settings.baseCurrency);
   const [discountInput, setDiscountInput] = useState<string>('0');
 
-  const canPosCreate = can('pos', 'create') || can('pos', 'edit');
-  const canPosEdit = can('pos', 'edit');
-  const canPosApprove = can('pos', 'approve') || can('pos', 'create');
+  const canPosCreate = can('pos', 'create') || can('pos', 'edit') || can('pos', 'approve');
+  const canPosEdit = can('pos', 'edit') || can('pos', 'create');
+  const canPosApprove = can('pos', 'approve') || can('pos', 'create') || can('pos', 'edit');
   const canPosDelete = can('pos', 'delete') || can('pos', 'edit');
 
   // Modifier Modal State
@@ -234,12 +235,28 @@ export function PosView() {
 
   // Payment Modal State
   const [showPayModal, setShowPayModal] = useState(false);
-  const [payMethod, setPayMethod] = useState<'cash' | 'bank_transfer' | 'qr'>('cash');
+  const [payMethod, setPayMethod] = useState<'cash' | 'bank_transfer' | 'qr' | 'mixed'>('cash');
   const [payCurrency, setPayCurrency] = useState<CurrencyCode>(settings.baseCurrency);
   const [payAmount, setPayAmount] = useState<string>('');
   const [cashTendered, setCashTendered] = useState<string>('');
   const [payAccountId, setPayAccountId] = useState<string>('');
   const [payReference, setPayReference] = useState<string>('');
+  const [mixedCashAmount, setMixedCashAmount] = useState<string>('');
+  const [mixedTransferAmount, setMixedTransferAmount] = useState<string>('');
+  const [mixedTransferMethod, setMixedTransferMethod] = useState<'bank_transfer' | 'qr'>('bank_transfer');
+  const [mixedCashAccountId, setMixedCashAccountId] = useState<string>('');
+  const [mixedTransferAccountId, setMixedTransferAccountId] = useState<string>('');
+  const [mixedConvertRemainderToCredit, setMixedConvertRemainderToCredit] = useState(false);
+  const [mixedCreditName, setMixedCreditName] = useState('');
+  const [mixedCreditPhone, setMixedCreditPhone] = useState('');
+  const [cashVerifiedChecked, setCashVerifiedChecked] = useState(false);
+  const [transferVerifiedChecked, setTransferVerifiedChecked] = useState(false);
+  const [slipChecking, setSlipChecking] = useState(false);
+  const [slipCheckResult, setSlipCheckResult] = useState<{
+    ok: boolean;
+    amountDetected?: number | null;
+    message: string;
+  } | null>(null);
   const [includeSponsoredIds, setIncludeSponsoredIds] = useState<string[]>([]);
   const [paySubmitting, setPaySubmitting] = useState(false);
   const [payError, setPayError] = useState('');
@@ -343,49 +360,8 @@ export function PosView() {
     return () => document.removeEventListener('mousedown', onDocMouseDown);
   }, []);
 
-  // Auto-hide POS bill panel after configured screen inactivity timeout
-  useEffect(() => {
-    const autoHideSecs = Math.max(0, Number(settings.posAutoHideSeconds || 0));
-    if (autoHideSecs <= 0 || !isBillVisible || paySubmitting) return;
-
-    let timerId: number | null = null;
-    let lastResetMs = Date.now();
-
-    const scheduleHide = () => {
-      if (timerId !== null) window.clearTimeout(timerId);
-      timerId = window.setTimeout(() => {
-        setIsBillVisible(false);
-      }, autoHideSecs * 1000);
-    };
-
-    const handleActivity = (ev: Event) => {
-      const now = Date.now();
-      if (ev.type === 'pointermove' && now - lastResetMs < 1000) return;
-      lastResetMs = now;
-      scheduleHide();
-    };
-
-    scheduleHide();
-    const events: (keyof WindowEventMap)[] = [
-      'pointerdown',
-      'pointermove',
-      'mousedown',
-      'keydown',
-      'touchstart',
-      'wheel',
-      'scroll',
-      'input',
-    ];
-    for (const evt of events) {
-      window.addEventListener(evt, handleActivity, { passive: true, capture: true });
-    }
-    return () => {
-      if (timerId !== null) window.clearTimeout(timerId);
-      for (const evt of events) {
-        window.removeEventListener(evt, handleActivity, { capture: true });
-      }
-    };
-  }, [isBillVisible, paySubmitting, settings.posAutoHideSeconds]);
+  // Note: Screen inactivity now bounces back directly to the Big-Icon Home Launcher via CafeContext,
+  // preserving the open POS bill panel (`isBillVisible`) and any unsent cart/modal work intact.
 
   const effectiveOrderType: 'dine_in' | 'takeaway' | 'delivery' =
     posMode === 'takeaway' ? 'takeaway' : posMode === 'delivery' ? 'delivery' : 'dine_in';
@@ -432,6 +408,62 @@ export function PosView() {
     };
   }, []);
 
+  // Track active unsaved POS work (unsent cart items, open checkout/modifier/table modals, or typed guest info)
+  useEffect(() => {
+    const hasUnsentItems = Boolean(
+      activeOrder &&
+        activeOrder.status !== 'completed' &&
+        activeOrder.status !== 'cancelled' &&
+        activeOrder.items.some((it) => !it.voided && !it.sentToKitchen),
+    );
+    const hasOpenModal = Boolean(
+      pickingProduct ||
+        servingEditLine ||
+        showPayModal ||
+        showCreditModal ||
+        editingReservation ||
+        giftingLine ||
+        showSponsorModal ||
+        showMoveModal ||
+        showSplitModal ||
+        showMergeModal ||
+        showMemberModal ||
+        voidReasonModal,
+    );
+    const hasDraftGuest = Boolean(draftCustomerName.trim() || draftCustomerPhone.trim());
+
+    if (showPayModal || showCreditModal) {
+      setModuleUnsaved('pos', lang === 'lo' ? 'ກຳລັງຊຳລະເງິນ / ບັນທຶກບິນຄ້າງຈ່າຍ' : 'Checkout dialog in progress');
+    } else if (hasUnsentItems) {
+      setModuleUnsaved(
+        'pos',
+        lang === 'lo' ? 'ມີລາຍການໃນບິນທີ່ຍັງບໍ່ທັນສົ່ງຄົວ/ຊຳລະ' : 'Unsent items in active POS bill',
+      );
+    } else if (hasOpenModal || hasDraftGuest) {
+      setModuleUnsaved('pos', lang === 'lo' ? 'ກຳລັງປ້ອນຂໍ້ມູນການຂາຍຍັງບໍ່ແລ້ວ' : 'POS form in progress');
+    } else {
+      setModuleUnsaved('pos', null);
+    }
+  }, [
+    activeOrder,
+    draftCustomerName,
+    draftCustomerPhone,
+    editingReservation,
+    giftingLine,
+    lang,
+    pickingProduct,
+    servingEditLine,
+    setModuleUnsaved,
+    showCreditModal,
+    showMemberModal,
+    showMergeModal,
+    showMoveModal,
+    showPayModal,
+    showSplitModal,
+    showSponsorModal,
+    voidReasonModal,
+  ]);
+
   const paidDisplayHoldRef = useRef<number>(0);
   const paidDisplayTimerRef = useRef<number | null>(null);
 
@@ -461,7 +493,7 @@ export function PosView() {
         currency: displaySourceOrder.currency,
         exchangeRatesSnapshot: displaySourceOrder.exchangeRatesSnapshot || settings.exchangeRates,
         status: displayStatus,
-        paymentMethod: activeOrder && showPayModal ? payMethod : '',
+        paymentMethod: activeOrder && showPayModal ? (payMethod === 'mixed' ? 'bank_transfer' : payMethod) : '',
         items: (displaySourceOrder.items || []).map((it) => ({
           name: it.name,
           nameLo: it.nameLo || it.name,
@@ -960,6 +992,50 @@ export function PosView() {
     return () => window.removeEventListener('pos:reset-to-dine-in', onResetToDineIn);
   }, []);
 
+  useEffect(() => {
+    const onVoicePosAction = (evt: Event) => {
+      const detail = (evt as CustomEvent<{
+        type: 'open_table' | 'open_order' | 'start_takeaway' | 'open_mode' | 'open_pay' | 'open_credit';
+        tableId?: string;
+        orderId?: string;
+        mode?: PosMode;
+      }>).detail;
+      if (!detail) return;
+      if (detail.type === 'open_mode' && detail.mode) {
+        handleModeChange(detail.mode);
+      } else if (detail.type === 'open_table' && detail.tableId) {
+        handleSelectTable(detail.tableId);
+        setIsBillVisible(true);
+      } else if (detail.type === 'open_order' && detail.orderId) {
+        const ord = orders.find((o) => o.id === detail.orderId);
+        if (ord) {
+          if (ord.orderType === 'takeaway') setPosMode('takeaway');
+          else if (ord.orderType === 'delivery') setPosMode('delivery');
+          else if (ord.paymentStatus === 'credit') setPosMode('credit');
+          else setPosMode('dine_in');
+          handleOpenBill(ord);
+          window.setTimeout(() => {
+            billPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 80);
+        }
+      } else if (detail.type === 'start_takeaway') {
+        void handleQuickTakeawayClick(false);
+      } else if (detail.type === 'open_pay') {
+        setIsBillVisible(true);
+        window.setTimeout(() => {
+          void openPaymentDialog();
+        }, 80);
+      } else if (detail.type === 'open_credit') {
+        setIsBillVisible(true);
+        window.setTimeout(() => {
+          void openCreditBillModal();
+        }, 80);
+      }
+    };
+    window.addEventListener('pos:voice-action', onVoicePosAction);
+    return () => window.removeEventListener('pos:voice-action', onVoicePosAction);
+  });
+
   const handleModeChange = (nextMode: PosMode) => {
     setPosMode(nextMode);
     setSelectedTableId('');
@@ -1214,7 +1290,6 @@ export function PosView() {
         createdByUid: firebaseUser?.uid || 'staff',
         createdAtMs: Date.now(),
       };
-      setActiveOrderId(targetOrder.id);
     }
 
     const isAddOnOrder = Boolean(
@@ -1267,10 +1342,11 @@ export function PosView() {
 
     const targetTable = targetOrder.tableId ? branchTables.find((t) => t.id === targetOrder.tableId) : undefined;
     try {
-      await createOrUpdatePosOrder(
+      const saved = await createOrUpdatePosOrder(
         { ...targetOrder, items: nextItems, promoDiscountAmount: nextPromoDisc, ...fin },
         targetTable?.status === 'reserved' ? { keepTableStatus: true } : undefined,
       );
+      setActiveOrderId(saved.id);
       setPickingProduct(null);
       if (typeof window === 'undefined' || window.innerWidth >= 1024) {
         setIsBillVisible(true);
@@ -1995,20 +2071,27 @@ export function PosView() {
     }
   }, [onlineOrders, orders, pendingOpenOnlineOrderId, reopenOrderFromHistory]);
 
-  const openPaymentDialog = async () => {
-    if (!activeOrder) return;
+  const openPaymentDialogForOrder = async (targetOrd: Order) => {
     if (!canPosApprove) {
       showToast(lang === 'lo' ? 'ບໍ່ມີສິດຮັບຊຳລະເງິນ (ກະລຸນາຕິດຕໍ່ຜູ້ຈັດການ)' : 'No permission to collect POS payment', 'error');
       return;
     }
 
-    const latestOrder = (await flushPendingDiscount()) || activeOrder;
-    const defaultSpIds = sponsoredByActiveOrder.map((s) => s.id);
+    const latestOrder = targetOrd.id === activeOrder?.id ? (await flushPendingDiscount()) || targetOrd : targetOrd;
+    const targetSponsored = branchOrders.filter(
+      (o) =>
+        o.id !== latestOrder.id &&
+        o.dueAmount > 0 &&
+        ((o.paidByOrderId && o.paidByOrderId === latestOrder.id) ||
+          (latestOrder.tableId && o.paidByTableId === latestOrder.tableId)),
+    );
+    const defaultSpIds = targetSponsored.map((s) => s.id);
     setIncludeSponsoredIds(defaultSpIds);
-    setAutoSendUnsentOnPay(unsentCount > 0);
+    const unsentItems = latestOrder.items.filter((i) => !i.sentToKitchen && !i.voided).length;
+    setAutoSendUnsentOnPay(unsentItems > 0);
     setPayCurrency(latestOrder.currency);
     const ownDue = convertCurrency(latestOrder.dueAmount, latestOrder.currency, latestOrder.currency, latestOrder.exchangeRatesSnapshot);
-    const spDue = sponsoredByActiveOrder
+    const spDue = targetSponsored
       .filter((s) => defaultSpIds.includes(s.id))
       .reduce(
         (sum, s) => sum + convertCurrency(s.dueAmount, s.currency, latestOrder.currency, s.exchangeRatesSnapshot),
@@ -2018,19 +2101,103 @@ export function PosView() {
       latestOrder.currency === 'LAK' ? Math.round(ownDue + spDue) : Math.round((ownDue + spDue) * 100) / 100;
     setPayAmount(String(totalDue));
     setCashTendered(String(totalDue));
-    const defaultAcc =
-      selectablePayAccounts.find((a) => a.type === 'cash_drawer')?.id || selectablePayAccounts[0]?.id || '';
-    setPayAccountId(defaultAcc);
+    const cashAcc = selectablePayAccounts.find((a) => a.type === 'cash_drawer')?.id || selectablePayAccounts[0]?.id || '';
+    const bankAcc =
+      selectablePayAccounts.find((a) => a.type === 'bank' || a.type === 'qr')?.id || selectablePayAccounts[0]?.id || '';
+    setPayAccountId(cashAcc);
+    setMixedCashAccountId(cashAcc);
+    setMixedTransferAccountId(bankAcc);
+    setMixedCashAmount('');
+    setMixedTransferAmount('');
+    setMixedTransferMethod('bank_transfer');
+    setMixedConvertRemainderToCredit(false);
+    setMixedCreditName((draftCustomerName || latestOrder.customerName || '').trim());
+    setMixedCreditPhone((draftCustomerPhone || latestOrder.customerPhone || '').trim());
+    setCashVerifiedChecked(false);
+    setTransferVerifiedChecked(false);
+    setSlipChecking(false);
+    setSlipCheckResult(null);
     setPayMethod('cash');
     setPayReference('');
     setPayError('');
     setShowPayModal(true);
-    if (!defaultAcc) {
+    if (!cashAcc) {
       void ensureDefaultBranchAccount(latestOrder.branchId || effectiveBranchId).then((createdAcc) => {
         if (createdAcc) {
           setPayAccountId((prev) => prev || createdAcc.id);
+          setMixedCashAccountId((prev) => prev || createdAcc.id);
+          setMixedTransferAccountId((prev) => prev || createdAcc.id);
         }
       });
+    }
+  };
+
+  const openPaymentDialog = async () => {
+    if (!activeOrder) return;
+    await openPaymentDialogForOrder(activeOrder);
+  };
+
+  const handleQuickTakeawayClick = async (createIfEmpty = true) => {
+    setPosMode('takeaway');
+    setSelectedTableId('');
+    setPreviewDisplayOrder(null);
+    setDiscountPinUnlocked(false);
+    const existingTakeaway = branchOrders.find(
+      (o) => o.orderType === 'takeaway' && o.source !== 'online' && !o.reservationId,
+    );
+    if (existingTakeaway) {
+      handleOpenBill(existingTakeaway);
+      window.setTimeout(() => {
+        billPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+      return;
+    }
+    if (!createIfEmpty || !canPosCreate) {
+      setActiveOrderId(null);
+      setIsBillVisible(false);
+      return;
+    }
+    const fin = computeOrderFinancials({
+      items: [],
+      promoDiscountAmount: 0,
+      manualDiscountAmount: 0,
+      serviceChargeRate: settings.serviceChargeRate,
+      taxRate: settings.taxRate,
+      paidAmount: 0,
+      currency: orderCurrency,
+      baseCurrency: settings.baseCurrency,
+      rates: settings.exchangeRates,
+    });
+    const newTakeawayOrder: Order = {
+      id: makeId('ord'),
+      orderNumber: `TK-${Date.now().toString().slice(-6)}`,
+      branchId: effectiveBranchId,
+      source: 'pos',
+      orderType: 'takeaway',
+      tableId: '',
+      tableName: '',
+      customerId: '',
+      customerName: '',
+      customerPhone: '',
+      items: [],
+      currency: orderCurrency,
+      exchangeRatesSnapshot: { ...settings.exchangeRates },
+      ...fin,
+      status: 'open',
+      paymentStatus: 'unpaid',
+      createdByUid: firebaseUser?.uid || 'staff',
+      createdAtMs: Date.now(),
+    };
+    try {
+      await createOrUpdatePosOrder(newTakeawayOrder);
+      setActiveOrderId(newTakeawayOrder.id);
+      setDiscountInput('0');
+      setIsBillVisible(true);
+      window.setTimeout(() => {
+        billPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    } catch (err) {
+      showToast(formatFirestoreErrorMessage(err, lang), 'error');
     }
   };
 
@@ -2054,6 +2221,73 @@ export function PosView() {
     setShowCreditModal(true);
   };
 
+  const handleAnalyzeBankSlip = async (file: File | undefined, expectedAmt: number) => {
+    if (!file) return;
+    setSlipChecking(true);
+    setSlipCheckResult(null);
+    try {
+      const reader = new FileReader();
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read image'));
+        reader.readAsDataURL(file);
+      });
+      const res = await fetch('/api/ai/verify-slip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageDataUrl: dataUrl,
+          expectedAmount: expectedAmt,
+          currency: payCurrency,
+        }),
+      });
+      const parsed = (await res.json()) as {
+        isValidSlip?: boolean;
+        amount?: number | null;
+        currency?: string;
+        reference?: string;
+        bankName?: string;
+        confidenceReason?: string;
+        error?: string;
+      };
+      if (!res.ok || parsed.error) {
+        setSlipCheckResult({
+          ok: false,
+          message: parsed.error || (lang === 'lo' ? 'ບໍ່ສາມາດກວດສະລິບໄດ້ ກະລຸນາກວດດ້ວຍຕາເປົ່າ' : 'Could not analyze slip'),
+        });
+        return;
+      }
+      if (parsed.reference && !payReference.trim()) {
+        setPayReference(parsed.reference);
+      }
+      const detAmt = typeof parsed.amount === 'number' ? parsed.amount : null;
+      const amtMatches = detAmt !== null && expectedAmt > 0 && Math.abs(detAmt - expectedAmt) <= Math.max(1000, expectedAmt * 0.02);
+      setSlipCheckResult({
+        ok: Boolean(parsed.isValidSlip),
+        amountDetected: detAmt,
+        message:
+          parsed.confidenceReason ||
+          (parsed.isValidSlip
+            ? lang === 'lo'
+              ? `ສະລິບຖືກຕ້ອງ${parsed.bankName ? ` (${parsed.bankName})` : ''}${detAmt !== null ? ` · ຍອດ ${formatMoney(detAmt, payCurrency)}` : ''}${amtMatches ? ' ✓ ກົງຍອດ' : ''}`
+              : `Valid slip${parsed.bankName ? ` (${parsed.bankName})` : ''}`
+            : lang === 'lo'
+              ? 'ບໍ່ແມ່ນສະລິບໂອນເງິນທີ່ຊັດເຈນ ກະລຸນາກວດສອບອີກຄັ້ງ'
+              : 'Slip unclear — please inspect manually'),
+      });
+      if (parsed.isValidSlip) {
+        setTransferVerifiedChecked(true);
+      }
+    } catch {
+      setSlipCheckResult({
+        ok: false,
+        message: lang === 'lo' ? 'ກວດສະລິບບໍ່ສຳເລັດ' : 'Slip check failed',
+      });
+    } finally {
+      setSlipChecking(false);
+    }
+  };
+
   const handleConfirmPayment = async () => {
     if (!activeOrder || paySubmitting) return;
     setPayError('');
@@ -2061,6 +2295,125 @@ export function PosView() {
       const n = Number(String(raw ?? '').replace(/,/g, '').trim());
       return Number.isFinite(n) ? n : 0;
     };
+    const checkedSponsored = sponsoredByActiveOrder.filter((s) => includeSponsoredIds.includes(s.id));
+
+    if (payMethod === 'mixed') {
+      const cashAmt = Math.max(0, parseInputNum(mixedCashAmount));
+      const trAmt = Math.max(0, parseInputNum(mixedTransferAmount));
+      const totalPaidNow = cashAmt + trAmt;
+      const remainder = Math.max(0, combinedDueInPayCurrency - totalPaidNow);
+      if (totalPaidNow <= 0 && !mixedConvertRemainderToCredit) {
+        const msg =
+          lang === 'lo'
+            ? 'ກະລຸນາປ້ອນຍອດເງິນສົດ ຫຼື ຍອດໂອນຢ່າງໜ້ອຍ 1 ຊ່ອງທາງ'
+            : 'Enter Cash or Transfer amount for split payment';
+        setPayError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+      if (cashAmt > 0 && !cashVerifiedChecked) {
+        const msg = lang === 'lo' ? 'ກະລຸນາກວດນັບເງິນສົດ ແລະ ຕິກຢືນຢັນເງິນສົດກ່ອນ' : 'Please count cash and tick cash confirmation';
+        setPayError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+      if (trAmt > 0 && !transferVerifiedChecked) {
+        const msg = lang === 'lo' ? 'ກະລຸນາກວດຍອດເງິນໂອນເຂົ້າ ແລະ ຕິກຢືນຢັນເງິນໂອນກ່ອນ' : 'Please verify incoming bank transfer before closing';
+        setPayError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+      if (remainder > 0.01 && mixedConvertRemainderToCredit && !mixedCreditName.trim()) {
+        const msg = lang === 'lo' ? 'ກະລຸນາປ້ອນຊື່ລູກຄ້າທີ່ຕິດໜີ້ສ່ວນທີ່ເຫຼືອ' : 'Enter customer name for remaining credit debt';
+        setPayError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+
+      setPaySubmitting(true);
+      try {
+        let targetOrder = activeOrder;
+        if (autoSendUnsentOnPay && activeOrder.items.some((i) => !i.sentToKitchen && !i.voided)) {
+          try {
+            targetOrder = await sendOrderItemsToKitchen(activeOrder);
+          } catch (kdsErr) {
+            console.warn('Auto send to kitchen skipped:', kdsErr);
+          }
+        }
+        if (activeOnlineOrder && !activeOnlineOrder.posCustomerConfirmed) {
+          try {
+            await confirmOnlineOrderCustomer(activeOnlineOrder.id);
+          } catch (onlConfirmErr) {
+            console.warn('Auto confirm online customer skipped:', onlConfirmErr);
+          }
+        }
+        let cashAccId = mixedCashAccountId || selectablePayAccounts.find((a) => a.type === 'cash_drawer')?.id || selectablePayAccounts[0]?.id || '';
+        let bankAccId = mixedTransferAccountId || selectablePayAccounts.find((a) => a.type === 'bank' || a.type === 'qr')?.id || cashAccId;
+        if (!cashAccId || !bankAccId) {
+          const autoAcc = await ensureDefaultBranchAccount(targetOrder.branchId || effectiveBranchId);
+          if (autoAcc) {
+            if (!cashAccId) cashAccId = autoAcc.id;
+            if (!bankAccId) bankAccId = autoAcc.id;
+          }
+        }
+        let latestOrd = targetOrder;
+        const paidOnlineOrd = activeOnlineOrder;
+        if (cashAmt > 0) {
+          latestOrd = await recordOrderPayment({
+            order: latestOrd,
+            accountId: cashAccId,
+            method: 'cash',
+            currency: payCurrency,
+            amount: cashAmt,
+            cashTendered: cashAmt,
+            reference: 'Mixed Split - Cash',
+            autoVerify: true,
+            sponsoredOrders: trAmt <= 0 ? checkedSponsored : [],
+          });
+        }
+        if (trAmt > 0) {
+          latestOrd = await recordOrderPayment({
+            order: latestOrd,
+            accountId: bankAccId,
+            method: mixedTransferMethod,
+            currency: payCurrency,
+            amount: trAmt,
+            reference: payReference || 'Mixed Split - Transfer',
+            autoVerify: true,
+            sponsoredOrders: checkedSponsored,
+          });
+        }
+        if (remainder > 0.01 && mixedConvertRemainderToCredit && latestOrd.dueAmount > 0.01) {
+          latestOrd = await recordCreditOrder({
+            order: latestOrd,
+            customerName: mixedCreditName.trim(),
+            customerPhone: mixedCreditPhone.trim(),
+            dueDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+            note: `Mixed partial cash+transfer, remaining debt`,
+          });
+        }
+        setShowPayModal(false);
+        if (latestOrd.paymentStatus === 'paid' || latestOrd.paymentStatus === 'credit') {
+          if (paidOnlineOrd && latestOrd.paymentStatus === 'paid') {
+            await issueOnlineOrderReceipt(paidOnlineOrd);
+          }
+          setPrintModal({
+            kind: 'receipt',
+            title: `${lang === 'lo' ? 'ໃບບິນ' : 'Receipt'} · ${latestOrd.orderNumber}`,
+            order: latestOrd,
+          });
+          resetPosToDefaultDineIn();
+        }
+      } catch (err) {
+        const msg = formatFirestoreErrorMessage(err, lang);
+        setPayError(msg);
+        showToast(msg, 'error');
+      } finally {
+        setPaySubmitting(false);
+      }
+      return;
+    }
+
     const amt = Math.max(0, parseInputNum(payAmount));
     const tendered = Math.max(0, parseInputNum(cashTendered));
     const needsAccount = combinedDueInPayCurrency > 0.01 && amt > 0;
@@ -2071,7 +2424,6 @@ export function PosView() {
       showToast(msg, 'error');
       return;
     }
-    const checkedSponsored = sponsoredByActiveOrder.filter((s) => includeSponsoredIds.includes(s.id));
 
     setPaySubmitting(true);
     try {
@@ -2258,7 +2610,7 @@ export function PosView() {
             {(
               [
                 { id: 'dine_in', lo: 'ກິນໃນຮ້ານ', en: 'Dine-in', badgeCls: 'bg-[#14532D] text-white' },
-                { id: 'takeaway', lo: 'ກັບບ້ານ', en: 'Takeaway', badgeCls: 'bg-sky-600 text-white' },
+                { id: 'takeaway', lo: 'ຊື້ກັບບ້ານ (ບໍ່ນັ່ງ)', en: 'Takeaway (No Table)', badgeCls: 'bg-sky-600 text-white' },
                 { id: 'delivery', lo: 'ຈັດສົ່ງ', en: 'Delivery', badgeCls: 'bg-indigo-600 text-white' },
                 {
                   id: 'online',
@@ -2474,10 +2826,18 @@ export function PosView() {
             </div>
           )}
 
-          {/* Table Strip — ONLY visible when Dine-in is selected */}
-          {posMode === 'dine_in' && branchTables.length > 0 && (
+          {/* Table Strip — ONLY visible when Dine-in is selected, with Pinned Quick Takeaway (No Table) first */}
+          {posMode === 'dine_in' && (
             <>
               <WheelScrollStrip className="flex items-center gap-2 py-0.5">
+                <button
+                  type="button"
+                  onClick={() => void handleQuickTakeawayClick(true)}
+                  className="px-3 py-1.5 rounded-xl border border-sky-400 bg-gradient-to-br from-[#F0F9FF] via-[#E0F2FE] to-[#BAE6FD] text-sky-950 hover:border-sky-600 text-[11px] xl:text-xs font-extrabold shrink-0 cursor-pointer inline-flex items-center gap-1.5 shadow-xs transition-all"
+                >
+                  <ShoppingBag className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                  <span>{lang === 'lo' ? 'ຊື້ກັບບ້ານ (ບໍ່ນັ່ງ)' : 'Takeaway (No Table)'}</span>
+                </button>
                 {branchTables.map((t) => {
                   const tableOrder = findOpenOrderForTable(t.id);
                   const isSelected = selectedTableId === t.id;
@@ -2764,48 +3124,68 @@ export function PosView() {
                     ? 'ຈັດສົ່ງ'
                     : 'Delivery';
 
-              const openLinkedPosBill = async () => {
-                if (!linkedPos) {
-                  const previewOnline: Order = {
-                    id: `preview_${ord.id}`,
-                    orderNumber: ord.orderNumber,
-                    branchId: ord.branchId,
-                    source: 'online',
-                    orderType: ord.orderType === 'delivery' ? 'delivery' : 'takeaway',
-                    tableName: ord.customerName || '',
-                    customerName: ord.customerName,
-                    customerPhone: ord.customerPhone,
-                    deliveryAddress: ord.deliveryAddress,
-                    items: ord.items || [],
-                    currency: ord.currency,
-                    exchangeRatesSnapshot: ord.exchangeRatesSnapshot || settings.exchangeRates,
-                    subtotal: ord.subtotal,
-                    discountAmount: 0,
-                    serviceChargeAmount: 0,
-                    taxAmount: 0,
-                    netTotal: ord.netTotal,
-                    paidAmount: ord.paymentStatus === 'verified' ? ord.netTotal : 0,
-                    dueAmount: ord.paymentStatus === 'verified' ? 0 : ord.netTotal,
-                    cogsCost: 0,
-                    status: ord.status === 'completed' ? 'completed' : 'open',
-                    paymentStatus: ord.paymentStatus === 'verified' ? 'paid' : 'unpaid',
-                    createdByUid: 'online',
-                    createdAtMs: ord.createdAtMs,
-                  };
-                  setActiveOrderId(null);
-                  setPreviewDisplayOrder(previewOnline);
-                  if (posMode === 'all') setPosMode('online');
-                  return;
+              const openLinkedPosBill = async (openPayAfterLoad = false) => {
+                let resolvedOrder = linkedPos;
+                if (!resolvedOrder) {
+                  if (openPayAfterLoad) {
+                    const created = await updateOnlineOrderStatus(
+                      ord,
+                      ord.status === 'received' ? 'confirmed' : ord.status,
+                      false,
+                    );
+                    if (created) {
+                      resolvedOrder = created;
+                    }
+                  } else {
+                    const previewOnline: Order = {
+                      id: `preview_${ord.id}`,
+                      orderNumber: ord.orderNumber,
+                      branchId: ord.branchId,
+                      source: 'online',
+                      orderType: ord.orderType === 'delivery' ? 'delivery' : 'takeaway',
+                      tableName: ord.customerName || '',
+                      customerName: ord.customerName,
+                      customerPhone: ord.customerPhone,
+                      deliveryAddress: ord.deliveryAddress,
+                      items: ord.items || [],
+                      currency: ord.currency,
+                      exchangeRatesSnapshot: ord.exchangeRatesSnapshot || settings.exchangeRates,
+                      subtotal: ord.subtotal,
+                      discountAmount: 0,
+                      serviceChargeAmount: 0,
+                      taxAmount: 0,
+                      netTotal: ord.netTotal,
+                      paidAmount: ord.paymentStatus === 'verified' ? ord.netTotal : 0,
+                      dueAmount: ord.paymentStatus === 'verified' ? 0 : ord.netTotal,
+                      cogsCost: 0,
+                      status: ord.status === 'completed' ? 'completed' : 'open',
+                      paymentStatus: ord.paymentStatus === 'verified' ? 'paid' : 'unpaid',
+                      createdByUid: 'online',
+                      createdAtMs: ord.createdAtMs,
+                    };
+                    setActiveOrderId(null);
+                    setPreviewDisplayOrder(previewOnline);
+                    if (posMode === 'all') setPosMode('online');
+                    return;
+                  }
                 }
-                if (linkedPos.status === 'completed') {
-                  const reopened = await reopenOrderFromHistory(linkedPos);
-                  if (reopened) handleOpenBill(reopened);
+                if (!resolvedOrder) return;
+                let openedOrder = resolvedOrder;
+                if (resolvedOrder.status === 'completed' && !openPayAfterLoad) {
+                  const reopened = await reopenOrderFromHistory(resolvedOrder);
+                  if (reopened) {
+                    openedOrder = reopened;
+                    handleOpenBill(reopened);
+                  }
                 } else {
-                  handleOpenBill(linkedPos);
+                  handleOpenBill(resolvedOrder);
                 }
                 window.setTimeout(() => {
                   billPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                }, 80);
+                  if (openPayAfterLoad) {
+                    void openPaymentDialogForOrder(openedOrder);
+                  }
+                }, 90);
               };
 
               // Compact Mini Bill Card in "View All" mode
@@ -2972,8 +3352,13 @@ export function PosView() {
                             disabled={onlineActionBusyId === ord.id || isPaidOrVerified}
                             onClick={() => {
                               if (isPaidOrVerified) return;
-                              void runOnlineOrderStatusUpdate(ord, ord.status, true);
+                              void openLinkedPosBill(true);
                             }}
+                            title={
+                              lang === 'lo'
+                                ? 'ເປີດບິນນີ້ໄປໜ້າຈ່າຍເງິນທາງຂວາ (ສົດ / ໂອນ / QR / ຈ່າຍປະສົມ)'
+                                : 'Open bill in right-side POS payment panel'
+                            }
                             className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold whitespace-nowrap transition-opacity ${
                               isPaidOrVerified
                                 ? 'border border-emerald-400 bg-emerald-100 text-[#14532D] opacity-80 cursor-not-allowed'
@@ -2987,8 +3372,8 @@ export function PosView() {
                                   ? '✓ ຈ່າຍແລ້ວ'
                                   : '✓ Paid'
                                 : lang === 'lo'
-                                  ? 'ຮັບເງິນ'
-                                  : 'Pay'}
+                                  ? 'ຮັບເງິນ (ຈໍຂວາ)'
+                                  : 'Pay (Bill Panel)'}
                             </span>
                           </button>
 
@@ -5219,118 +5604,329 @@ export function PosView() {
               </div>
             )}
 
-            <div className="grid grid-cols-3 gap-2">
-              {(['cash', 'bank_transfer', 'qr'] as const).map((m) => (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(['cash', 'bank_transfer', 'qr', 'mixed'] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
                   onClick={() => {
                     setPayMethod(m);
-                    const matched = selectablePayAccounts.find((a) =>
-                      m === 'cash' ? a.type === 'cash_drawer' : m === 'qr' ? a.type === 'qr' : a.type === 'bank',
-                    );
-                    if (matched) setPayAccountId(matched.id);
+                    if (m !== 'mixed') {
+                      const matched = selectablePayAccounts.find((a) =>
+                        m === 'cash' ? a.type === 'cash_drawer' : m === 'qr' ? a.type === 'qr' : a.type === 'bank',
+                      );
+                      if (matched) setPayAccountId(matched.id);
+                    } else {
+                      const dueNow = combinedDueInPayCurrency;
+                      if (!mixedCashAmount && !mixedTransferAmount && dueNow > 0) {
+                        const half = payCurrency === 'LAK' ? Math.round(dueNow / 2) : Math.round((dueNow / 2) * 100) / 100;
+                        setMixedCashAmount(String(half));
+                        setMixedTransferAmount(String(Math.max(0, dueNow - half)));
+                      }
+                    }
                   }}
-                  className={`py-2.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                  className={`py-2.5 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
                     payMethod === m
                       ? 'bg-[#14532D] border-[#14532D] text-white'
                       : 'bg-[#FAF7F2] border-[#E5DFD3] text-[#1A241E]'
                   }`}
                 >
-                  {labelPaymentMethod(lang, m)}
+                  {m === 'mixed'
+                    ? lang === 'lo'
+                      ? 'ຈ່າຍປະສົມ (ສົດ+ໂອນ+ໜີ້)'
+                      : 'Mixed Split'
+                    : labelPaymentMethod(lang, m)}
                 </button>
               ))}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-[#526056] mb-1">
-                  {lang === 'lo' ? 'ສະກຸນເງິນຮັບ' : 'Pay Currency'}
-                </label>
-                <select
-                  value={payCurrency}
-                  onChange={(e) => {
-                    const nextCur = e.target.value as CurrencyCode;
-                    setPayCurrency(nextCur);
-                    const conv = computeCombinedDueInCurrency(nextCur, includeSponsoredIds);
-                    setPayAmount(String(conv));
-                    setCashTendered(String(conv));
-                  }}
-                  className="w-full h-10 px-3 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2] text-sm font-mono-num font-bold"
-                >
-                  <option value="LAK">LAK (₭)</option>
-                  <option value="THB">THB (฿)</option>
-                  <option value="USD">USD ($)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#526056] mb-1">
-                  {lang === 'lo' ? 'ບັນຊີຮັບເງິນ' : 'Deposit Account'}
-                </label>
-                <select
-                  value={payAccountId || selectablePayAccounts[0]?.id || ''}
-                  onChange={(e) => setPayAccountId(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2] text-xs font-semibold"
-                >
-                  {selectablePayAccounts.length === 0 ? (
-                    <option value="">{lang === 'lo' ? 'ບໍ່ພົບບັນຊີຮັບເງິນ' : 'No accounts available'}</option>
-                  ) : (
-                    selectablePayAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {lang === 'lo' ? a.nameLo : a.name}
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
-            </div>
+            {payMethod === 'mixed' ? (
+              (() => {
+                const parseN = (v: string) => {
+                  const n = Number(String(v || '').replace(/,/g, '').trim());
+                  return Number.isFinite(n) && n > 0 ? n : 0;
+                };
+                const cashVal = parseN(mixedCashAmount);
+                const trVal = parseN(mixedTransferAmount);
+                const remainDebt = Math.max(0, combinedDueInPayCurrency - cashVal - trVal);
+                return (
+                  <div className="space-y-3 rounded-xl border border-[#C7DFCE] bg-[#F4F9F5] p-3">
+                    <div className="flex items-center justify-between text-xs font-bold text-[#14532D]">
+                      <span>{lang === 'lo' ? 'ຍອດຕ້ອງຊຳລະທັງໝົດ' : 'Total Due'}</span>
+                      <span className="font-mono-num text-sm">
+                        {formatMoney(combinedDueInPayCurrency, payCurrency)}
+                      </span>
+                    </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-[#526056] mb-1">
-                {lang === 'lo' ? 'ຍອດຕ້ອງຊຳລະ (ຮອງຮັບຈ່າຍບາງສ່ວນ) — ຍອດຄ້າງ:' : 'Payment Amount (Partial Supported) — Due:'}{' '}
-                <span className="font-mono-num">{formatMoney(combinedDueInPayCurrency, payCurrency)}</span>
-              </label>
-              <FormattedNumberInput
-                value={payAmount}
-                onValueChange={setPayAmount}
-                allowDecimal={payCurrency !== 'LAK'}
-                className="w-full h-10 px-3 rounded-lg border border-[#E5DFD3] font-mono-num text-base font-bold"
-              />
-            </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-white rounded-lg p-2.5 border border-[#E5DFD3]">
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#1A241E] mb-1">
+                          {lang === 'lo' ? '1. ເງິນສົດ (Cash)' : '1. Cash Amount'}
+                        </label>
+                        <FormattedNumberInput
+                          value={mixedCashAmount}
+                          onValueChange={setMixedCashAmount}
+                          allowDecimal={payCurrency !== 'LAK'}
+                          className="w-full h-9 px-2.5 rounded-lg border border-[#E5DFD3] font-mono-num text-sm font-bold"
+                        />
+                        <label className="mt-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-[#14532D] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cashVerifiedChecked}
+                            onChange={(e) => setCashVerifiedChecked(e.target.checked)}
+                          />
+                          <span>{lang === 'lo' ? 'ນັບເງິນສົດຖືກຕ້ອງແລ້ວ' : 'Cash counted & verified'}</span>
+                        </label>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#1A241E] mb-1">
+                          {lang === 'lo' ? 'ບັນຊີເກັບເງິນສົດ' : 'Cash Account'}
+                        </label>
+                        <select
+                          value={mixedCashAccountId}
+                          onChange={(e) => setMixedCashAccountId(e.target.value)}
+                          className="w-full h-9 px-2 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2] text-xs font-semibold"
+                        >
+                          {selectablePayAccounts.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {lang === 'lo' ? a.nameLo : a.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
 
-            {payMethod === 'cash' ? (
-              <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-2 bg-white rounded-lg p-2.5 border border-[#E5DFD3]">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#1A241E] mb-1">
+                            {lang === 'lo' ? '2. ເງິນໂອນ / QR' : '2. Transfer / QR Amount'}
+                          </label>
+                          <FormattedNumberInput
+                            value={mixedTransferAmount}
+                            onValueChange={setMixedTransferAmount}
+                            allowDecimal={payCurrency !== 'LAK'}
+                            className="w-full h-9 px-2.5 rounded-lg border border-[#E5DFD3] font-mono-num text-sm font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#1A241E] mb-1">
+                            {lang === 'lo' ? 'ບັນຊີທະນາຄານ / QR' : 'Bank / QR Account'}
+                          </label>
+                          <select
+                            value={mixedTransferAccountId}
+                            onChange={(e) => setMixedTransferAccountId(e.target.value)}
+                            className="w-full h-9 px-2 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2] text-xs font-semibold"
+                          >
+                            {selectablePayAccounts.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {lang === 'lo' ? a.nameLo : a.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={payReference}
+                          onChange={(e) => setPayReference(e.target.value)}
+                          placeholder={lang === 'lo' ? 'ເລກອ້າງອີງໂອນ...' : 'Transfer ref...'}
+                          className="flex-1 min-w-[140px] h-8 px-2.5 rounded-lg border border-[#E5DFD3] text-xs"
+                        />
+                        <label className="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg border border-sky-300 bg-sky-50 text-sky-900 text-[11px] font-bold cursor-pointer hover:bg-sky-100">
+                          <span>{slipChecking ? (lang === 'lo' ? 'ກຳລັງກວດ...' : 'Checking...') : lang === 'lo' ? 'ກວດສະລິບ AI' : 'AI Slip Check'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              void handleAnalyzeBankSlip(e.target.files?.[0], trVal || combinedDueInPayCurrency);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
+                      {slipCheckResult && (
+                        <div
+                          className={`text-[11px] px-2.5 py-1.5 rounded-lg font-semibold ${
+                            slipCheckResult.ok
+                              ? 'bg-emerald-50 text-[#14532D] border border-emerald-200'
+                              : 'bg-amber-50 text-amber-900 border border-amber-200'
+                          }`}
+                        >
+                          {slipCheckResult.message}
+                        </div>
+                      )}
+                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-[#14532D] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={transferVerifiedChecked}
+                          onChange={(e) => setTransferVerifiedChecked(e.target.checked)}
+                        />
+                        <span>{lang === 'lo' ? 'ກວດຍອດເງິນໂອນເຂົ້າບັນຊີຖືກຕ້ອງແລ້ວ' : 'Bank transfer verified in account'}</span>
+                      </label>
+                    </div>
+
+                    {remainDebt > 0.01 && (
+                      <div className="bg-amber-50 border border-amber-300 rounded-lg p-2.5 space-y-2">
+                        <div className="flex items-center justify-between text-xs font-bold text-amber-950">
+                          <span>{lang === 'lo' ? '3. ຍອດທີ່ຍັງເຫຼືອ' : '3. Remaining Balance'}</span>
+                          <span className="font-mono-num text-rose-700">{formatMoney(remainDebt, payCurrency)}</span>
+                        </div>
+                        <label className="flex items-center gap-2 text-xs font-bold text-amber-900 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={mixedConvertRemainderToCredit}
+                            onChange={(e) => setMixedConvertRemainderToCredit(e.target.checked)}
+                          />
+                          <span>
+                            {lang === 'lo'
+                              ? 'ບັນທຶກຍອດເຫຼືອນີ້ເປັນບິນຕິດໜີ້'
+                              : 'Save remaining balance as Credit Debt'}
+                          </span>
+                        </label>
+                        {mixedConvertRemainderToCredit && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={mixedCreditName}
+                              onChange={(e) => setMixedCreditName(e.target.value)}
+                              placeholder={lang === 'lo' ? 'ຊື່ລູກຄ້າຕິດໜີ້ *' : 'Debtor Name *'}
+                              className="h-8 px-2.5 rounded-lg border border-amber-300 bg-white text-xs"
+                            />
+                            <input
+                              type="tel"
+                              value={mixedCreditPhone}
+                              onChange={(e) => setMixedCreditPhone(e.target.value)}
+                              placeholder={lang === 'lo' ? 'ເບີໂທ' : 'Phone'}
+                              className="h-8 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-mono-num"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#526056] mb-1">
+                      {lang === 'lo' ? 'ສະກຸນເງິນຮັບ' : 'Pay Currency'}
+                    </label>
+                    <select
+                      value={payCurrency}
+                      onChange={(e) => {
+                        const nextCur = e.target.value as CurrencyCode;
+                        setPayCurrency(nextCur);
+                        const conv = computeCombinedDueInCurrency(nextCur, includeSponsoredIds);
+                        setPayAmount(String(conv));
+                        setCashTendered(String(conv));
+                      }}
+                      className="w-full h-10 px-3 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2] text-sm font-mono-num font-bold"
+                    >
+                      <option value="LAK">LAK (₭)</option>
+                      <option value="THB">THB (฿)</option>
+                      <option value="USD">USD ($)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#526056] mb-1">
+                      {lang === 'lo' ? 'ບັນຊີຮັບເງິນ' : 'Deposit Account'}
+                    </label>
+                    <select
+                      value={payAccountId || selectablePayAccounts[0]?.id || ''}
+                      onChange={(e) => setPayAccountId(e.target.value)}
+                      className="w-full h-10 px-3 rounded-lg border border-[#E5DFD3] bg-[#FAF7F2] text-xs font-semibold"
+                    >
+                      {selectablePayAccounts.length === 0 ? (
+                        <option value="">{lang === 'lo' ? 'ບໍ່ພົບບັນຊີຮັບເງິນ' : 'No accounts available'}</option>
+                      ) : (
+                        selectablePayAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {lang === 'lo' ? a.nameLo : a.name}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-xs font-semibold text-[#526056] mb-1">
-                    {lang === 'lo' ? 'ເງິນທີ່ລູກຄ້າໃຫ້' : 'Cash Tendered'}
+                    {lang === 'lo' ? 'ຍອດຕ້ອງຊຳລະ (ຮອງຮັບຈ່າຍບາງສ່ວນ) — ຍອດຄ້າງ:' : 'Payment Amount (Partial Supported) — Due:'}{' '}
+                    <span className="font-mono-num">{formatMoney(combinedDueInPayCurrency, payCurrency)}</span>
                   </label>
                   <FormattedNumberInput
-                    value={cashTendered}
-                    onValueChange={setCashTendered}
+                    value={payAmount}
+                    onValueChange={setPayAmount}
                     allowDecimal={payCurrency !== 'LAK'}
-                    className="w-full h-10 px-3 rounded-lg border border-[#E5DFD3] font-mono-num text-sm font-bold"
+                    className="w-full h-10 px-3 rounded-lg border border-[#E5DFD3] font-mono-num text-base font-bold"
                   />
                 </div>
-                <div className="bg-[#FAF7F2] border border-[#E5DFD3] rounded-lg p-2.5 flex flex-col justify-center">
-                  <span className="text-[11px] text-[#526056]">{lang === 'lo' ? 'ເງິນທອນ' : 'Change'}</span>
-                  <span className="text-sm font-mono-num font-bold text-[#14532D]">
-                    {formatMoney(changePreview, payCurrency)}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div>
-                <label className="block text-xs font-semibold text-[#526056] mb-1">
-                  {lang === 'lo' ? 'ເລກອ້າງອີງໂອນ / QR' : 'Transfer / QR Reference'}
-                </label>
-                <input
-                  type="text"
-                  value={payReference}
-                  onChange={(e) => setPayReference(e.target.value)}
-                  placeholder={lang === 'lo' ? 'ເລກອ້າງອີງ...' : 'Ref #...'}
-                  className="w-full h-10 px-3 rounded-lg border border-[#E5DFD3] text-sm"
-                />
-              </div>
+
+                {payMethod === 'cash' ? (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#526056] mb-1">
+                        {lang === 'lo' ? 'ເງິນທີ່ລູກຄ້າໃຫ້' : 'Cash Tendered'}
+                      </label>
+                      <FormattedNumberInput
+                        value={cashTendered}
+                        onValueChange={setCashTendered}
+                        allowDecimal={payCurrency !== 'LAK'}
+                        className="w-full h-10 px-3 rounded-lg border border-[#E5DFD3] font-mono-num text-sm font-bold"
+                      />
+                    </div>
+                    <div className="bg-[#FAF7F2] border border-[#E5DFD3] rounded-lg p-2.5 flex flex-col justify-center">
+                      <span className="text-[11px] text-[#526056]">{lang === 'lo' ? 'ເງິນທອນ' : 'Change'}</span>
+                      <span className="text-sm font-mono-num font-bold text-[#14532D]">
+                        {formatMoney(changePreview, payCurrency)}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-[#526056]">
+                      {lang === 'lo' ? 'ເລກອ້າງອີງໂອນ / QR & ກວດສະລິບ AI' : 'Transfer / QR Ref & AI Slip Verification'}
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={payReference}
+                        onChange={(e) => setPayReference(e.target.value)}
+                        placeholder={lang === 'lo' ? 'ເລກອ້າງອີງ...' : 'Ref #...'}
+                        className="flex-1 min-w-[160px] h-10 px-3 rounded-lg border border-[#E5DFD3] text-sm"
+                      />
+                      <label className="inline-flex items-center gap-1.5 px-3 h-10 rounded-lg border border-sky-300 bg-sky-50 text-sky-900 text-xs font-bold cursor-pointer hover:bg-sky-100 shrink-0">
+                        <span>{slipChecking ? (lang === 'lo' ? 'ກຳລັງກວດ...' : 'Checking...') : lang === 'lo' ? 'ອັບໂຫຼດສະລິບ AI' : 'Check Slip (AI)'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            void handleAnalyzeBankSlip(e.target.files?.[0], Number(payAmount || combinedDueInPayCurrency));
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                    {slipCheckResult && (
+                      <div
+                        className={`text-xs px-3 py-2 rounded-lg font-semibold ${
+                          slipCheckResult.ok
+                            ? 'bg-emerald-50 text-[#14532D] border border-emerald-200'
+                            : 'bg-amber-50 text-amber-900 border border-amber-200'
+                        }`}
+                      >
+                        {slipCheckResult.message}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
             )}
 
             {unsentCount > 0 && (

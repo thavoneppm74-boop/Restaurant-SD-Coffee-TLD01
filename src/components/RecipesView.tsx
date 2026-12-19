@@ -6,6 +6,13 @@ import type { RecipeItem, RecipeSizeKey } from '../types/cafe';
 import { buildAutoRecipeDraft } from '../utils/autoRecipe';
 import { formatMoney, makeId, sortProductsByCategoryAndOrder } from '../utils/cafeMath';
 import { buildCsvContent, downloadCsvFile } from '../utils/csvHelper';
+import {
+  computeConsolidatedToBuyAlerts,
+  findMatchingActiveIngredient,
+  formatBaseUnitLabel,
+  getCanonicalKeyForRecipeItem,
+  normalizeIngredientText,
+} from '../utils/inventoryAlerts';
 import { FormattedNumberInput } from './FormattedNumberInput';
 
 export function RecipesView() {
@@ -13,14 +20,19 @@ export function RecipesView() {
     lang,
     can,
     effectiveBranchId,
-    branches,
+    accessibleBranches,
     categories,
     products,
     recipes,
     ingredients,
+    orders,
     settings,
     saveRecipe,
     saveIngredient,
+    linkSharedIngredientToRecipes,
+    consolidateAllSharedIngredients,
+    openPurchasingAutoFill,
+    setModuleUnsaved,
     showToast,
   } = useCafe();
   const canEdit = can('recipes', 'create') || can('recipes', 'edit');
@@ -44,6 +56,9 @@ export function RecipesView() {
   const [customIngQty, setCustomIngQty] = useState<number>(20);
   const [customIngUnit, setCustomIngUnit] = useState<'g' | 'ml' | 'piece'>('g');
   const [customIngUnitCost, setCustomIngUnitCost] = useState<number>(0);
+  const [prepRoundsMultiplier, setPrepRoundsMultiplier] = useState<number>(1);
+  const [consolidating, setConsolidating] = useState(false);
+  const [showConsolidatedSummary, setShowConsolidatedSummary] = useState(true);
 
   useEffect(() => {
     if (effectiveBranchId) setStockBranchId(effectiveBranchId);
@@ -110,6 +125,28 @@ export function RecipesView() {
     }));
   };
 
+  useEffect(() => {
+    if (!selectedProduct) {
+      setModuleUnsaved('recipes', null);
+      return;
+    }
+    const savedRegular = JSON.stringify(currentRecipe?.items || []);
+    const draftRegular = JSON.stringify(sizeItemsMap.regular || []);
+    const savedNote = currentRecipe?.note || '';
+    const hasDraftCustom = customIngName.trim().length > 0;
+    const isModified =
+      hasDraftCustom ||
+      savedRegular !== draftRegular ||
+      note !== savedNote ||
+      JSON.stringify(currentRecipe?.sizeVariants?.small || null) !== JSON.stringify(sizeItemsMap.small || null) ||
+      JSON.stringify(currentRecipe?.sizeVariants?.large || null) !== JSON.stringify(sizeItemsMap.large || null);
+
+    setModuleUnsaved(
+      'recipes',
+      isModified ? (lang === 'lo' ? 'ສູດອາຫານ/ເຄື່ອງດື່ມຍັງບໍ່ທັນກົດບັນທຶກ' : 'Unsaved recipe edits') : null,
+    );
+  }, [currentRecipe, customIngName, lang, note, selectedProduct, setModuleUnsaved, sizeItemsMap]);
+
   const handleScaleFromRegular = () => {
     const base = sizeItemsMap.regular || [];
     const scaled = base.map((it) => ({
@@ -122,18 +159,81 @@ export function RecipesView() {
     }));
   };
 
-  const resolveIngredient = (item: RecipeItem) => {
-    const byId = ingredients.find((i) => i.id === item.ingredientId);
-    if (byId) return byId;
-    const q = (item.ingredientName || '').trim().toLowerCase();
-    if (!q) return undefined;
-    return activeIngredients.find(
-      (i) =>
-        i.name.trim().toLowerCase() === q ||
-        i.nameLo.trim().toLowerCase() === q ||
-        i.sku.trim().toLowerCase() === q,
-    );
-  };
+  const consolidatedAlerts = useMemo(
+    () =>
+      computeConsolidatedToBuyAlerts({
+        ingredients,
+        recipes,
+        products,
+        selectedBranchId: stockBranchId,
+        branches: accessibleBranches,
+        orders,
+        prepRoundsMultiplier,
+      }),
+    [accessibleBranches, ingredients, orders, prepRoundsMultiplier, products, recipes, stockBranchId],
+  );
+
+  const unifiedDailyRows = useMemo(() => {
+    type Row = {
+      key: string;
+      nameLo: string;
+      nameEn: string;
+      baseUnit: 'g' | 'ml' | 'piece';
+      purchaseUnitLabel: string;
+      conversionFactor: number;
+      menuCount: number;
+      usedInMenus: { productId: string; productName: string; productNameLo: string; qtyBase: number }[];
+      totalPerRoundQtyBase: number;
+      onHand: number;
+      dailyTargetBase: number;
+      toBuyBase: number;
+      isLinked: boolean;
+      isOut: boolean;
+    };
+    const rows: Row[] = [
+      ...consolidatedAlerts.toBuyIngredients.map((item) => ({
+        key: item.canonicalKey,
+        nameLo: item.ingredient.nameLo || item.ingredient.name,
+        nameEn: item.ingredient.name || item.ingredient.nameLo,
+        baseUnit: item.ingredient.baseUnit,
+        purchaseUnitLabel: item.ingredient.purchaseUnit,
+        conversionFactor: Math.max(1, item.ingredient.conversionFactor || 1),
+        menuCount: item.menuCount,
+        usedInMenus: item.usedInMenus,
+        totalPerRoundQtyBase: item.totalPerRoundQtyBase,
+        onHand: item.onHand,
+        dailyTargetBase: item.dailyTargetBase,
+        toBuyBase: item.toBuyBase,
+        isLinked: true,
+        isOut: item.isOut,
+      })),
+      ...consolidatedAlerts.unlinkedRecipeIngredients.map((u) => ({
+        key: u.canonicalKey,
+        nameLo: u.displayNameLo,
+        nameEn: u.displayNameEn,
+        baseUnit: u.baseUnit,
+        purchaseUnitLabel: u.baseUnit === 'ml' ? 'L' : u.baseUnit === 'g' ? 'kg' : 'piece',
+        conversionFactor: u.baseUnit === 'piece' ? 1 : 1000,
+        menuCount: u.menuCount,
+        usedInMenus: u.usedInMenus,
+        totalPerRoundQtyBase: u.totalPerRoundQtyBase,
+        onHand: 0,
+        dailyTargetBase: u.dailyTargetBase,
+        toBuyBase: u.toBuyBase,
+        isLinked: false,
+        isOut: true,
+      })),
+    ];
+    return rows.sort((a, b) => {
+      if (b.menuCount !== a.menuCount) return b.menuCount - a.menuCount;
+      return b.toBuyBase - a.toBuyBase;
+    });
+  }, [consolidatedAlerts]);
+
+  const needsConsolidationCount =
+    consolidatedAlerts.unlinkedRecipeIngredients.length + consolidatedAlerts.duplicateGroups.length;
+
+  const resolveIngredient = (item: RecipeItem) => findMatchingActiveIngredient(item, ingredients);
 
   const getItemUnitCost = (item: RecipeItem) => {
     const ing = resolveIngredient(item);
@@ -212,13 +312,18 @@ export function RecipesView() {
       showToast(lang === 'lo' ? 'ກະລຸນາໃສ່ຊື່ວັດຖຸດິບຕາມສູດຈິງກ່ອນ' : 'Enter real-world ingredient name first', 'error');
       return;
     }
-    const matched = activeIngredients.find(
-      (i) =>
-        i.name.trim().toLowerCase() === cleanName.toLowerCase() ||
-        i.nameLo.trim().toLowerCase() === cleanName.toLowerCase(),
+    const matched = findMatchingActiveIngredient(
+      { ingredientName: cleanName, baseUnit: customIngUnit },
+      activeIngredients,
     );
     const targetId = matched ? matched.id : makeId('custom_ing');
-    if (activeDraftItems.some((d) => d.ingredientId === targetId || d.ingredientName.trim().toLowerCase() === cleanName.toLowerCase())) {
+    if (
+      activeDraftItems.some(
+        (d) =>
+          d.ingredientId === targetId ||
+          normalizeIngredientText(d.ingredientName) === normalizeIngredientText(cleanName),
+      )
+    ) {
       showToast(lang === 'lo' ? 'ມີວັດຖຸດິບນີ້ໃນສູດແລ້ວ' : 'Ingredient already in recipe', 'info');
       return;
     }
@@ -254,6 +359,7 @@ export function RecipesView() {
       totalCost: Math.round(regularCost * 100) / 100,
       note,
     });
+    setModuleUnsaved('recipes', null);
   };
 
   const handleAutoGenerateSingle = async () => {
@@ -380,9 +486,218 @@ export function RecipesView() {
   };
 
   return (
-    <div className="grid grid-cols-12 gap-6">
-      {/* Product Selector List */}
-      <div className="col-span-4 surface-card border border-[#E5DFD3] rounded-xl overflow-hidden">
+    <div className="space-y-5">
+      {/* Consolidated All-Menus Ingredient Shopping Summary (Single Heading Per Ingredient) */}
+      <div className="surface-card border border-[#D8E5DB] rounded-xl overflow-hidden">
+        <div className="px-4 py-3 bg-gradient-to-r from-[#F1F6F2] via-[#FAF7F2] to-[#FFFFFF] border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2.5">
+          <div className="space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-bold text-[#14532D] flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-[#14532D]" />
+                <span>
+                  {lang === 'lo'
+                    ? `ສັງລວມວັດຖຸດິບລວມທີ່ຕ້ອງຊື້ຕໍ່ມື້ (${unifiedDailyRows.length} ລາຍການ — ຫົວຂໍ້ດຽວບໍ່ຊ້ຳກັນ)`
+                    : `Consolidated Daily Ingredient Buy List (${unifiedDailyRows.length} unique headings)`}
+                </span>
+              </h2>
+              {needsConsolidationCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                  {lang === 'lo'
+                    ? `ພົບ ${needsConsolidationCount} ລາຍການຍັງບໍ່ທັນຮວມສາງ`
+                    : `${needsConsolidationCount} to unify`}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-[#526056]">
+              {lang === 'lo'
+                ? 'ລວມວັດຖຸດິບທີ່ໃຊ້ຮ່ວມກັນໃນຫຼາຍເມນູ (ເຊັ່ນ: ໄຂ່ໄກ່, ນ້ຳມັນພືດ, ກະທຽມ+ໝາກເຜັດ, ນ້ຳກ້ອນ...) ເປັນຫົວຂໍ້ດຽວ ແລະ ຄິດໄລ່ຈຳນວນທີ່ຕ້ອງຊື້ເຂົ້າຕໍ່ມື້.'
+                : 'Groups shared ingredients used across multiple menus into one heading and calculates daily buy quantities in base units.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white p-0.5 text-[11px]">
+              <span className="px-2 font-semibold text-[#526056]">
+                {lang === 'lo' ? 'ຄາດຄະເນ/ມື້:' : 'Est./day:'}
+              </span>
+              {[
+                { val: 1, lo: 'ຍອດຂາຍ/ຂັ້ນຕ່ຳ', en: 'Sales/Min' },
+                { val: 5, lo: '×5 ຊຸດ', en: '×5' },
+                { val: 10, lo: '×10 ຊຸດ', en: '×10' },
+                { val: 20, lo: '×20 ຊຸດ', en: '×20' },
+                { val: 30, lo: '×30 ຊຸດ', en: '×30' },
+              ].map((opt) => (
+                <button
+                  key={opt.val}
+                  type="button"
+                  onClick={() => setPrepRoundsMultiplier(opt.val)}
+                  className={`px-2 py-1 rounded-md font-bold cursor-pointer transition-colors ${
+                    prepRoundsMultiplier === opt.val
+                      ? 'bg-[#14532D] text-white'
+                      : 'text-[#526056] hover:bg-[#FAF7F2]'
+                  }`}
+                >
+                  {lang === 'lo' ? opt.lo : opt.en}
+                </button>
+              ))}
+            </div>
+
+            {canCreateInventory && needsConsolidationCount > 0 && (
+              <button
+                type="button"
+                disabled={consolidating}
+                onClick={async () => {
+                  setConsolidating(true);
+                  try {
+                    await consolidateAllSharedIngredients(stockBranchId);
+                  } finally {
+                    setConsolidating(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>
+                  {consolidating
+                    ? lang === 'lo'
+                      ? 'ກຳລັງຮວມ...'
+                      : 'Unifying...'
+                    : lang === 'lo'
+                      ? 'ຮວມລາຍການຊ້ຳ & ເພີ່ມເຂົ້າສາງລວມທັງໝົດ'
+                      : 'Unify All Shared Ingredients'}
+                </span>
+              </button>
+            )}
+
+            {consolidatedAlerts.toBuyIngredients.length > 0 && (
+              <button
+                type="button"
+                onClick={() => openPurchasingAutoFill()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg btn-primary-grad text-white text-xs font-bold cursor-pointer"
+              >
+                <span>{lang === 'lo' ? 'ສ້າງ PO ຊື້ລວມ' : 'Create PO'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowConsolidatedSummary((prev) => !prev)}
+              className="px-2.5 py-1.5 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold text-[#526056] hover:text-[#1A241E] cursor-pointer"
+            >
+              {showConsolidatedSummary
+                ? lang === 'lo'
+                  ? 'ຊ່ອນ'
+                  : 'Hide'
+                : lang === 'lo'
+                  ? 'ສະແດງ'
+                  : 'Show'}
+            </button>
+          </div>
+        </div>
+
+        {showConsolidatedSummary && (
+          <div className="p-3">
+            {unifiedDailyRows.length === 0 ? (
+              <div className="flex items-center gap-2 text-xs text-[#15803D] py-2 px-1">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  {lang === 'lo'
+                    ? 'ວັດຖຸດິບລວມທຸກລາຍການໃນສາງພຽງພໍ ແລະ ຖືກຮວມເປັນຫົວຂໍ້ດຽວຄົບແລ້ວ.'
+                    : 'All shared ingredients are unified and sufficiently stocked.'}
+                </span>
+              </div>
+            ) : (
+              <div className="max-h-72 overflow-y-auto overflow-x-auto border border-[#E5DFD3] rounded-lg">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-[#FAF7F2] border-b border-[#E5DFD3] text-[#526056]">
+                      <th className="text-left px-3 py-2 font-semibold">{lang === 'lo' ? 'ວັດຖຸດິບ (ຫົວຂໍ້ດຽວ)' : 'Shared Ingredient'}</th>
+                      <th className="text-left px-3 py-2 font-semibold">{lang === 'lo' ? 'ໃຊ້ຮ່ວມໃນເມນູ' : 'Used Across Menus'}</th>
+                      <th className="text-right px-3 py-2 font-semibold">{lang === 'lo' ? 'ຕ້ອງການ/ມື້' : 'Daily Need'}</th>
+                      <th className="text-right px-3 py-2 font-semibold">{lang === 'lo' ? 'ຄົງເຫຼືອໃນສາງ' : 'On Hand'}</th>
+                      <th className="text-right px-3 py-2 font-semibold">{lang === 'lo' ? 'ຕ້ອງຊື້ເຂົ້າ' : 'To Buy'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5DFD3]">
+                    {unifiedDailyRows.map((row) => {
+                      const displayName = lang === 'lo' ? row.nameLo : row.nameEn;
+                      const unitLabel = formatBaseUnitLabel(row.baseUnit, lang, `${row.nameLo} ${row.nameEn}`);
+                      const menuNames = row.usedInMenus
+                        .slice(0, 3)
+                        .map((m) => (lang === 'lo' ? m.productNameLo : m.productName))
+                        .join(', ');
+                      const estPurchase = Math.max(1, Math.ceil(row.toBuyBase / row.conversionFactor));
+                      return (
+                        <tr key={row.key} className="hover:bg-[#FAF7F2]/60">
+                          <td className="px-3 py-2">
+                            <div className="font-bold text-[#1A241E]">{displayName}</div>
+                            <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  !row.isLinked
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : row.isOut
+                                      ? 'bg-red-100 text-red-700'
+                                      : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {!row.isLinked
+                                  ? lang === 'lo'
+                                    ? 'ຍັງບໍ່ຢູ່ໃນສາງລວມ'
+                                    : 'Unlinked'
+                                  : row.isOut
+                                    ? lang === 'lo'
+                                      ? 'ໝົດສະຕັອກ'
+                                      : 'Out of Stock'
+                                    : lang === 'lo'
+                                      ? 'ຮອດຂັ້ນຕ່ຳ'
+                                      : 'Low Stock'}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="font-semibold text-[#14532D]">
+                              {lang === 'lo'
+                                ? `ໃຊ້ໃນ ${row.menuCount} ເມນູ · ${row.totalPerRoundQtyBase.toLocaleString()} ${unitLabel}/ຮອບ`
+                                : `${row.menuCount} menu(s) · ${row.totalPerRoundQtyBase.toLocaleString()} ${unitLabel}/round`}
+                            </div>
+                            {menuNames && (
+                              <div className="text-[10px] text-[#526056] truncate max-w-[260px]">
+                                {menuNames}
+                                {row.menuCount > 3 ? ` +${row.menuCount - 3}` : ''}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono-num font-semibold text-[#1A241E]">
+                            {Math.ceil(row.dailyTargetBase).toLocaleString()} {unitLabel}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono-num text-[#526056]">
+                            {row.onHand.toLocaleString()} {unitLabel}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono-num">
+                            <div className="font-bold text-red-700 text-xs">
+                              +{row.toBuyBase.toLocaleString()} {unitLabel}
+                            </div>
+                            {row.conversionFactor > 1 && (
+                              <div className="text-[10px] text-[#526056]">
+                                ≈ {estPurchase} {row.purchaseUnitLabel}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-12 gap-6">
+        {/* Product Selector List */}
+        <div className="col-span-4 surface-card border border-[#E5DFD3] rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b border-[#E5DFD3] bg-gradient-to-r from-[#FAF7F2] to-[#F1F6F2] space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-[#1A241E] flex items-center gap-2">
@@ -609,9 +924,10 @@ export function RecipesView() {
                   <select
                     value={stockBranchId}
                     onChange={(e) => setStockBranchId(e.target.value)}
-                    className="h-8 px-2 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold"
+                    disabled={accessibleBranches.length <= 1}
+                    className="h-8 px-2 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold disabled:opacity-75"
                   >
-                    {branches.map((b) => (
+                    {accessibleBranches.map((b) => (
                       <option key={b.id} value={b.id}>
                         {lang === 'lo' ? b.nameLo : b.name}
                       </option>
@@ -712,26 +1028,41 @@ export function RecipesView() {
                         <div className="space-y-1.5">
                           {stockCheck.toBuyList.map((r) => {
                             const rawItem = activeDraftItems.find((it) => it.ingredientId === r.ingredientId);
+                            const matchedShared = rawItem ? resolveIngredient(rawItem) : undefined;
+                            const sharedUsage = matchedShared
+                              ? consolidatedAlerts.usageByIngredientId.get(matchedShared.id)
+                              : rawItem
+                                ? consolidatedAlerts.usageByCustomKey.get(getCanonicalKeyForRecipeItem(rawItem))
+                                : undefined;
                             return (
                               <div key={r.ingredientId} className="flex items-center justify-between gap-2 text-[11px]">
-                                <span className="truncate font-medium text-[#1A241E]">
-                                  {r.displayName}{' '}
-                                  <span
-                                    className={`text-[10px] px-1 py-0.5 rounded font-bold ${
-                                      r.status === 'not_in_stock'
-                                        ? 'bg-red-100 text-red-800'
-                                        : 'bg-amber-100 text-amber-800'
-                                    }`}
-                                  >
-                                    {r.status === 'not_in_stock'
-                                      ? lang === 'lo'
-                                        ? 'ຍັງບໍ່ໄດ້ຊື້ເຂົ້າສາງ'
-                                        : 'Not in Stock'
-                                      : lang === 'lo'
-                                        ? 'ສະຕັອກບໍ່ພໍ'
-                                        : 'Short'}
-                                  </span>
-                                </span>
+                                <div className="min-w-0">
+                                  <div className="truncate font-medium text-[#1A241E]">
+                                    {r.displayName}{' '}
+                                    <span
+                                      className={`text-[10px] px-1 py-0.5 rounded font-bold ${
+                                        r.status === 'not_in_stock'
+                                          ? 'bg-red-100 text-red-800'
+                                          : 'bg-amber-100 text-amber-800'
+                                      }`}
+                                    >
+                                      {r.status === 'not_in_stock'
+                                        ? lang === 'lo'
+                                          ? 'ຍັງບໍ່ໄດ້ຊື້ເຂົ້າສາງ'
+                                          : 'Not in Stock'
+                                        : lang === 'lo'
+                                          ? 'ສະຕັອກບໍ່ພໍ'
+                                          : 'Short'}
+                                    </span>
+                                  </div>
+                                  {sharedUsage && sharedUsage.menuCount > 1 && (
+                                    <div className="text-[10px] text-[#526056]">
+                                      {lang === 'lo'
+                                        ? `ໃຊ້ຮ່ວມ ${sharedUsage.menuCount} ເມນູ · ລວມ ${sharedUsage.totalPerRoundQtyBase.toLocaleString()} ${r.baseUnit}/ຮອບ`
+                                        : `Shared across ${sharedUsage.menuCount} menus · ${sharedUsage.totalPerRoundQtyBase.toLocaleString()} ${r.baseUnit} total`}
+                                    </div>
+                                  )}
+                                </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   <span className="font-mono-num font-bold text-red-700">
                                     +{r.toBuyQty.toLocaleString()} {r.baseUnit}
@@ -740,11 +1071,41 @@ export function RecipesView() {
                                     <button
                                       type="button"
                                       onClick={async () => {
+                                        const existing = findMatchingActiveIngredient(rawItem, activeIngredients);
+                                        if (existing) {
+                                          const linkedCount = await linkSharedIngredientToRecipes(
+                                            existing,
+                                            rawItem.ingredientId,
+                                          );
+                                          const replaceWithExisting = (it: RecipeItem) =>
+                                            it.ingredientId === rawItem.ingredientId
+                                              ? {
+                                                  ...it,
+                                                  ingredientId: existing.id,
+                                                  ingredientName: existing.name || existing.nameLo,
+                                                  isCustom: false,
+                                                  estimatedUnitCost: undefined,
+                                                }
+                                              : it;
+                                          setSizeItemsMap((prev) => ({
+                                            regular: (prev.regular || activeDraftItems).map(replaceWithExisting),
+                                            ...(prev.small ? { small: prev.small.map(replaceWithExisting) } : {}),
+                                            ...(prev.large ? { large: prev.large.map(replaceWithExisting) } : {}),
+                                          }));
+                                          showToast(
+                                            lang === 'lo'
+                                              ? `ເຊື່ອມກັບສາງ "${existing.nameLo}" ທີ່ມີຢູ່ແລ້ວ (${Math.max(1, linkedCount)} ເມນູ)`
+                                              : `Linked to existing stock "${existing.name}" (${Math.max(1, linkedCount)} recipe(s))`,
+                                            'success',
+                                          );
+                                          return;
+                                        }
+
                                         const parts = rawItem.ingredientName.split('·').map((s) => s.trim());
                                         const nameLo = parts[0] || rawItem.ingredientName;
                                         const nameEn = parts[1] || parts[0] || rawItem.ingredientName;
                                         const newId = makeId('ing');
-                                        await saveIngredient({
+                                        const newIng = {
                                           id: newId,
                                           sku: `ING-${newId.slice(-5).toUpperCase()}`,
                                           name: nameEn,
@@ -752,14 +1113,19 @@ export function RecipesView() {
                                           category: selectedProduct?.station === 'bar' ? 'Beverage' : 'Kitchen',
                                           baseUnit: rawItem.baseUnit,
                                           purchaseUnit:
-                                            rawItem.baseUnit === 'ml' ? 'L' : rawItem.baseUnit === 'g' ? 'kg' : 'piece',
+                                            rawItem.baseUnit === 'ml'
+                                              ? ('L' as const)
+                                              : rawItem.baseUnit === 'g'
+                                                ? ('kg' as const)
+                                                : ('piece' as const),
                                           conversionFactor: rawItem.baseUnit === 'piece' ? 1 : 1000,
                                           minStock: rawItem.baseUnit === 'piece' ? 20 : 500,
                                           wacCostPerBaseUnit: rawItem.estimatedUnitCost || 0,
                                           branchStocks: { [stockBranchId]: 0 },
                                           batches: [],
-                                          kitchenStatus: 'out',
-                                        });
+                                          kitchenStatus: 'out' as const,
+                                        };
+                                        await saveIngredient(newIng, { sourceCustomId: rawItem.ingredientId });
                                         const replaceItem = (it: RecipeItem) =>
                                           it.ingredientId === rawItem.ingredientId
                                             ? {
@@ -767,6 +1133,7 @@ export function RecipesView() {
                                                 ingredientId: newId,
                                                 ingredientName: nameEn,
                                                 isCustom: false,
+                                                estimatedUnitCost: undefined,
                                               }
                                             : it;
                                         const nextRegular = (sizeItemsMap.regular || activeDraftItems).map(replaceItem);
@@ -790,9 +1157,11 @@ export function RecipesView() {
                                                       ...(nextLarge ? { large: nextLarge } : {}),
                                                     }
                                                   : undefined,
-                                              totalCost: Math.round(
-                                                nextRegular.reduce((s, d) => s + d.qtyBase * getItemUnitCost(d), 0) * 100,
-                                              ) / 100,
+                                              totalCost:
+                                                Math.round(
+                                                  nextRegular.reduce((s, d) => s + d.qtyBase * getItemUnitCost(d), 0) *
+                                                    100,
+                                                ) / 100,
                                               note,
                                             },
                                             { silent: true },
@@ -801,7 +1170,7 @@ export function RecipesView() {
                                       }}
                                       className="px-1.5 py-0.5 rounded bg-[#14532D] text-white text-[10px] font-bold hover:bg-[#166534] cursor-pointer whitespace-nowrap"
                                     >
-                                      {lang === 'lo' ? '+ ເພີ່ມເຂົ້າສາງ' : '+ Add to Stock'}
+                                      {lang === 'lo' ? '+ ເພີ່ມເຂົ້າສາງລວມ' : '+ Add Shared Stock'}
                                     </button>
                                   )}
                                 </div>
@@ -957,6 +1326,9 @@ export function RecipesView() {
                       const unitCost = ing?.wacCostPerBaseUnit ?? item.estimatedUnitCost ?? 0;
                       const lineCost = item.qtyBase * batchCount * unitCost;
                       const chk = stockCheck.byId.get(item.ingredientId);
+                      const sharedUsage = ing
+                        ? consolidatedAlerts.usageByIngredientId.get(ing.id)
+                        : consolidatedAlerts.usageByCustomKey.get(getCanonicalKeyForRecipeItem(item));
                       return (
                         <tr
                           key={item.ingredientId}
@@ -964,11 +1336,20 @@ export function RecipesView() {
                         >
                           <td className="px-4 py-2.5 font-medium text-[#1A241E]">
                             <div>{ing ? (lang === 'lo' ? ing.nameLo : ing.name) : item.ingredientName}</div>
-                            {!ing && (
-                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-bold">
-                                {lang === 'lo' ? 'ສູດຈິງ · ຍັງບໍ່ມີໃນສາງ' : 'Custom · Not in Stock'}
-                              </span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              {!ing && (
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-bold">
+                                  {lang === 'lo' ? 'ສູດຈິງ · ຍັງບໍ່ມີໃນສາງ' : 'Custom · Not in Stock'}
+                                </span>
+                              )}
+                              {sharedUsage && sharedUsage.menuCount > 1 && (
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-50 text-[#14532D] border border-emerald-200 text-[10px] font-semibold">
+                                  {lang === 'lo'
+                                    ? `ໃຊ້ຮ່ວມ ${sharedUsage.menuCount} ເມນູ · ລວມ ${sharedUsage.totalPerRoundQtyBase.toLocaleString()} ${item.baseUnit}`
+                                    : `Shared ${sharedUsage.menuCount} menus · ${sharedUsage.totalPerRoundQtyBase.toLocaleString()} ${item.baseUnit} total`}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-4 py-2.5 text-right">
                             <div className="inline-flex items-center gap-1.5 justify-end">
@@ -1078,6 +1459,7 @@ export function RecipesView() {
             {lang === 'lo' ? 'ກະລຸນາເລືອກເມນູ' : 'Select a product'}
           </div>
         )}
+      </div>
       </div>
     </div>
   );

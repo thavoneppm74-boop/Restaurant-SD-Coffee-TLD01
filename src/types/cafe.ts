@@ -49,10 +49,25 @@ export interface BusinessSettings {
   onlineHeroImageUrl?: string;
   managerPin?: string;
   soundAlerts?: {
+    onlineOrderEnabled?: boolean;
     newOrderEnabled: boolean;
     readyOrderEnabled: boolean;
   };
+  voiceAssistantConfig?: VoiceAssistantConfig;
   updatedByUid: string;
+}
+
+export type MicDistanceMode = 'near' | 'medium' | 'far';
+
+export interface VoiceAssistantConfig {
+  enabled?: boolean;
+  assistantName: string;
+  voiceGender: 'female' | 'male';
+  voiceName?: string;
+  micDistance: MicDistanceMode;
+  liveModeEnabled?: boolean;
+  autoSleepSeconds?: number;
+  autoGreeting?: boolean;
 }
 
 export interface LoyaltyTierRule {
@@ -674,7 +689,7 @@ export interface AuditLog {
   createdAtMs: number;
 }
 
-export type DisplayScreenMode = 'none' | 'customer' | 'kds' | 'tables';
+export type DisplayScreenMode = 'none' | 'customer' | 'kds' | 'tables' | 'bank_transfers' | 'menu_board';
 export type DisplayStationParam = 'all' | 'kitchen' | 'bar' | 'dessert' | 'bar_dessert';
 
 export interface CustomerDisplayLineItem {

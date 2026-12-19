@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   CalendarClock,
@@ -11,6 +11,7 @@ import {
   PackagePlus,
   Plus,
   RotateCcw,
+  ShoppingCart,
   Trash2,
 } from 'lucide-react';
 import { labelIngCategory, labelStockMovementType } from '../constants/i18n';
@@ -18,6 +19,7 @@ import { useCafe } from '../context/CafeContext';
 import type { Ingredient, StockMovementType } from '../types/cafe';
 import { formatDateDMY, formatMoney, makeId, toLocalYMD } from '../utils/cafeMath';
 import { buildCsvContent, downloadCsvFile, parseCsvNumber, parseCsvObjects } from '../utils/csvHelper';
+import { computeConsolidatedToBuyAlerts, formatBaseUnitLabel } from '../utils/inventoryAlerts';
 import { translateEnglishToLao, translateLaoToEnglish } from '../utils/laoTranslator';
 import { DraggableModal } from './DraggableModal';
 import { FormattedNumberInput } from './FormattedNumberInput';
@@ -29,9 +31,14 @@ export function InventoryView() {
     isOwner,
     confirm,
     branches,
+    accessibleBranches,
+    isSingleBranchRestricted,
     effectiveBranchId,
     selectedBranchId,
     ingredients,
+    recipes,
+    products,
+    orders,
     stockMovements,
     settings,
     saveIngredient,
@@ -41,6 +48,10 @@ export function InventoryView() {
     setIngredientKitchenStatus,
     recordStockMovement,
     transferBranchStock,
+    consolidateAllSharedIngredients,
+    inventoryFilterRequest,
+    setInventoryFilterRequest,
+    openPurchasingAutoFill,
     showToast,
   } = useCafe();
 
@@ -49,6 +60,16 @@ export function InventoryView() {
   const canToggleKitchen = canEdit || can('kds', 'edit') || can('finance', 'create');
   const [tab, setTab] = useState<'stock' | 'batches' | 'ledger'>('stock');
   const [stockFilter, setStockFilter] = useState<'all' | 'to_buy'>('all');
+  const [prepRoundsMultiplier, setPrepRoundsMultiplier] = useState<number>(1);
+  const [consolidating, setConsolidating] = useState(false);
+
+  useEffect(() => {
+    if (inventoryFilterRequest) {
+      setTab('stock');
+      setStockFilter(inventoryFilterRequest);
+      setInventoryFilterRequest(null);
+    }
+  }, [inventoryFilterRequest, setInventoryFilterRequest]);
   const [showArchiveModal, setShowArchiveModal] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const [importingCsv, setImportingCsv] = useState(false);
@@ -98,19 +119,30 @@ export function InventoryView() {
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
   }, [selectedBranchId, stockMovements]);
 
-  const toBuyCount = useMemo(
-    () => activeIngredients.filter((i) => i.kitchenStatus === 'low' || i.kitchenStatus === 'out').length,
-    [activeIngredients],
+  const consolidatedAlerts = useMemo(
+    () =>
+      computeConsolidatedToBuyAlerts({
+        ingredients,
+        recipes,
+        products,
+        selectedBranchId,
+        branches,
+        orders,
+        prepRoundsMultiplier,
+      }),
+    [branches, ingredients, orders, prepRoundsMultiplier, products, recipes, selectedBranchId],
   );
+
+  const toBuyCount = consolidatedAlerts.totalAlertCount;
+  const needsUnifyCount =
+    consolidatedAlerts.unlinkedRecipeIngredients.length + consolidatedAlerts.duplicateGroups.length;
 
   const visibleIngredients = useMemo(() => {
     if (stockFilter === 'to_buy') {
-      return activeIngredients
-        .filter((i) => i.kitchenStatus === 'low' || i.kitchenStatus === 'out')
-        .sort((a, b) => (a.kitchenStatus === b.kitchenStatus ? 0 : a.kitchenStatus === 'out' ? -1 : 1));
+      return consolidatedAlerts.toBuyIngredients.map((item) => item.ingredient);
     }
     return activeIngredients;
-  }, [activeIngredients, stockFilter]);
+  }, [activeIngredients, consolidatedAlerts.toBuyIngredients, stockFilter]);
 
   const openNewIngredient = () => {
     const branchStocks: Record<string, number> = {};
@@ -404,7 +436,7 @@ export function InventoryView() {
       {tab === 'stock' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 surface-card rounded-xl px-4 py-2.5">
-            <div className="inline-flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setStockFilter('all')}
@@ -425,14 +457,79 @@ export function InventoryView() {
                       : 'surface-soft text-[#526056]'
                 }`}
               >
-                {lang === 'lo' ? `ລາຍການຕ້ອງຊື້ / ໝົດ (${toBuyCount})` : `To-Buy / Low (${toBuyCount})`}
+                {lang === 'lo' ? `ລາຍການຕ້ອງຊື້ / ຮອດຂັ້ນຕ່ຳ (${toBuyCount})` : `To-Buy / Min-Stock (${toBuyCount})`}
               </button>
+              {consolidatedAlerts.toBuyIngredients.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => openPurchasingAutoFill()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg btn-primary-grad text-white text-xs font-semibold shadow-xs cursor-pointer"
+                >
+                  <ShoppingCart className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'lo'
+                      ? `ສ້າງ PO ຊື້ລວມ (${consolidatedAlerts.toBuyIngredients.length})`
+                      : `Create Consolidated PO (${consolidatedAlerts.toBuyIngredients.length})`}
+                  </span>
+                </button>
+              )}
+              {canEdit && needsUnifyCount > 0 && (
+                <button
+                  type="button"
+                  disabled={consolidating}
+                  onClick={async () => {
+                    setConsolidating(true);
+                    try {
+                      await consolidateAllSharedIngredients(activeBranchId);
+                    } finally {
+                      setConsolidating(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60"
+                >
+                  <span>
+                    {consolidating
+                      ? lang === 'lo'
+                        ? 'ກຳລັງຮວມ...'
+                        : 'Unifying...'
+                      : lang === 'lo'
+                        ? `ຮວມລາຍການຊ້ຳ & ເພີ່ມເຂົ້າສາງ (${needsUnifyCount})`
+                        : `Unify Shared Items (${needsUnifyCount})`}
+                  </span>
+                </button>
+              )}
             </div>
-            <span className="text-[11px] text-[#526056]">
-              {lang === 'lo'
-                ? 'ກົດ 1 ຄັ້ງເພື່ອແຈ້ງວ່າຂອງໃນຄົວ/ຕູ້ແຊ່ ພ້ອມໃຊ້ · ໃກ້ໝົດ · ໝົດແລ້ວ (ບໍ່ຕ້ອງຊັ່ງນ້ຳໜັກທຸກມື້)'
-                : '1-tap kitchen/freezer availability status — no daily weighing required'}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {stockFilter === 'to_buy' && (
+                <div className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white p-0.5 text-[11px]">
+                  {[
+                    { val: 1, lo: 'ຂັ້ນຕ່ຳ/ຍອດຂາຍ', en: 'Min/Sales' },
+                    { val: 5, lo: '×5 ຊຸດ', en: '×5' },
+                    { val: 10, lo: '×10 ຊຸດ', en: '×10' },
+                    { val: 20, lo: '×20 ຊຸດ', en: '×20' },
+                    { val: 30, lo: '×30 ຊຸດ', en: '×30' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.val}
+                      type="button"
+                      onClick={() => setPrepRoundsMultiplier(opt.val)}
+                      className={`px-2 py-1 rounded-md font-bold cursor-pointer transition-colors ${
+                        prepRoundsMultiplier === opt.val
+                          ? 'bg-[#14532D] text-white'
+                          : 'text-[#526056] hover:bg-[#FAF7F2]'
+                      }`}
+                    >
+                      {lang === 'lo' ? opt.lo : opt.en}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <span className="text-[11px] text-[#526056]">
+                {lang === 'lo'
+                  ? 'ລວມຍອດໃຊ້ຈາກທຸກເມນູເປັນຫົວຂໍ້ດຽວບໍ່ຊ້ຳກັນ · ແຈ້ງເຕືອນຕາມຍອດຂາຍ & ຂັ້ນຕ່ຳ'
+                  : 'Shared ingredients consolidated into single headings across all menus'}
+              </span>
+            </div>
           </div>
 
           <div className="surface-card rounded-xl overflow-hidden">
@@ -440,7 +537,7 @@ export function InventoryView() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="bg-[#FAF7F2] border-b border-[#E5DFD3] text-xs text-[#526056]">
-                    <th className="text-left px-4 py-3 font-semibold">{lang === 'lo' ? 'ວັດຖຸດິບ / ບັນຈຸພັນ' : 'Ingredient / Packaging'}</th>
+                    <th className="text-left px-4 py-3 font-semibold">{lang === 'lo' ? 'ວັດຖຸດິບ / ບັນຈຸພັນ (ລວມທຸກເມນູ)' : 'Ingredient / Menu Usage'}</th>
                     <th className="text-left px-4 py-3 font-semibold">{lang === 'lo' ? 'ສະຖານະໃນຄົວ (1 ຄລິກ)' : 'Kitchen Status'}</th>
                     <th className="text-left px-4 py-3 font-semibold">{lang === 'lo' ? 'ອັດຕາແປງໜ່ວຍ' : 'Unit Conversion'}</th>
                     <th className="text-right px-4 py-3 font-semibold">{lang === 'lo' ? 'ຄົງເຫຼືອ' : 'On Hand'}</th>
@@ -453,7 +550,7 @@ export function InventoryView() {
                   {visibleIngredients.length === 0 ? (
                     <tr>
                       <td colSpan={canEdit || canDelete ? 7 : 6} className="px-4 py-8 text-center text-xs text-[#526056]">
-                        {lang === 'lo' ? 'ບໍ່ມີລາຍການວັດຖຸດິບທີ່ໝົດ ຫຼື ໃກ້ໝົດ.' : 'No low or out-of-stock ingredients.'}
+                        {lang === 'lo' ? 'ບໍ່ມີລາຍການວັດຖຸດິບທີ່ໝົດ ຫຼື ຮອດຂັ້ນຕ່ຳ.' : 'No low or out-of-stock ingredients.'}
                       </td>
                     </tr>
                   ) : (
@@ -463,14 +560,40 @@ export function InventoryView() {
                           ? Object.values(ing.branchStocks).reduce((a, b) => a + b, 0)
                           : ing.branchStocks[selectedBranchId] || 0;
                       const threshold = selectedBranchId === 'all' ? ing.minStock * Math.max(1, branches.length) : ing.minStock;
-                      const isLow = qty <= threshold;
+                      const isLow = qty <= 0 || (threshold > 0 && qty <= threshold) || ing.kitchenStatus === 'low' || ing.kitchenStatus === 'out';
                       const kStatus = ing.kitchenStatus || 'ok';
+                      const usage = consolidatedAlerts.usageByIngredientId.get(ing.id);
+                      const alertMeta = consolidatedAlerts.toBuyIngredients.find((x) => x.ingredient.id === ing.id);
+                      const unitLabel = formatBaseUnitLabel(ing.baseUnit, lang, `${ing.nameLo} ${ing.name}`);
                       return (
                         <tr key={ing.id} className="border-b border-[#E5DFD3] last:border-0 hover:bg-[#FAF7F2]/60">
                           <td className="px-4 py-3">
                             <div className="font-semibold text-[#1A241E]">{lang === 'lo' ? ing.nameLo : ing.name}</div>
                             <div className="text-xs text-[#526056] font-mono-num">
                               {ing.sku} · {labelIngCategory(lang, ing.category)}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                              {usage && usage.menuCount > 0 && (
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-50 text-[#14532D] border border-emerald-200 text-[10px] font-semibold">
+                                  {lang === 'lo'
+                                    ? `ໃຊ້ໃນ ${usage.menuCount} ເມນູ · ລວມ ${usage.totalPerRoundQtyBase.toLocaleString()} ${unitLabel}/ຮອບ`
+                                    : `${usage.menuCount} menus · ${usage.totalPerRoundQtyBase.toLocaleString()} ${unitLabel} total`}
+                                </span>
+                              )}
+                              {alertMeta && (
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold font-mono-num">
+                                  {lang === 'lo'
+                                    ? `ຕ້ອງຊື້ +${alertMeta.toBuyBase.toLocaleString()} ${unitLabel}${ing.conversionFactor > 1 ? ` (≈ ${alertMeta.recommendedOrderQtyPurchase} ${ing.purchaseUnit})` : ''}`
+                                    : `Buy +${alertMeta.toBuyBase.toLocaleString()} ${unitLabel}${ing.conversionFactor > 1 ? ` (≈ ${alertMeta.recommendedOrderQtyPurchase} ${ing.purchaseUnit})` : ''}`}
+                                </span>
+                              )}
+                              {alertMeta && alertMeta.dailyTargetBase > 0 && (
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-[#FAF7F2] text-[#526056] border border-[#E5DFD3] text-[10px] font-mono-num">
+                                  {lang === 'lo'
+                                    ? `ຕ້ອງການ/ມື້: ${Math.ceil(alertMeta.dailyTargetBase).toLocaleString()} ${unitLabel}`
+                                    : `Daily need: ${Math.ceil(alertMeta.dailyTargetBase).toLocaleString()} ${unitLabel}`}
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td className="px-4 py-3">
@@ -535,14 +658,14 @@ export function InventoryView() {
                                       <PackagePlus className="w-3.5 h-3.5 text-[#14532D]" />
                                       {lang === 'lo' ? 'ຮັບ/ປັບ' : 'Adjust'}
                                     </button>
-                                    {branches.length > 1 && (
+                                    {!isSingleBranchRestricted && accessibleBranches.length > 1 && (
                                       <button
                                         type="button"
                                         onClick={() =>
                                           setTransferModal({
                                             ingredient: ing,
                                             fromBranchId: activeBranchId,
-                                            toBranchId: branches.find((b) => b.id !== activeBranchId)?.id || activeBranchId,
+                                            toBranchId: accessibleBranches.find((b) => b.id !== activeBranchId)?.id || activeBranchId,
                                             qtyBase: 0,
                                             note: '',
                                           })
@@ -584,6 +707,59 @@ export function InventoryView() {
               </table>
             </div>
           </div>
+
+          {stockFilter === 'to_buy' && consolidatedAlerts.unlinkedRecipeIngredients.length > 0 && (
+            <div className="surface-card border border-amber-300 rounded-xl overflow-hidden">
+              <div className="px-4 py-2.5 bg-amber-50/80 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-amber-950">
+                  {lang === 'lo'
+                    ? `ວັດຖຸດິບຈາກສູດທີ່ຕ້ອງຊື້ເຂົ້າສາງລວມ (${consolidatedAlerts.unlinkedRecipeIngredients.length} ຫົວຂໍ້ດຽວ)`
+                    : `Shared Recipe Ingredients Needed in Stock (${consolidatedAlerts.unlinkedRecipeIngredients.length})`}
+                </div>
+                {canEdit && (
+                  <button
+                    type="button"
+                    disabled={consolidating}
+                    onClick={async () => {
+                      setConsolidating(true);
+                      try {
+                        await consolidateAllSharedIngredients(activeBranchId);
+                      } finally {
+                        setConsolidating(false);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#14532D] text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {lang === 'lo' ? '+ ຮວມເຂົ້າສາງທັງໝົດ' : '+ Add All to Stock'}
+                  </button>
+                )}
+              </div>
+              <div className="divide-y divide-[#E5DFD3]">
+                {consolidatedAlerts.unlinkedRecipeIngredients.map((u) => {
+                  const unitLabel = formatBaseUnitLabel(u.baseUnit, lang, `${u.displayNameLo} ${u.displayNameEn}`);
+                  return (
+                    <div key={u.canonicalKey} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-bold text-[#1A241E]">
+                          {lang === 'lo' ? u.displayNameLo : u.displayNameEn}
+                        </div>
+                        <div className="text-[11px] text-[#526056]">
+                          {lang === 'lo'
+                            ? `ໃຊ້ໃນ ${u.menuCount} ເມນູ · ລວມ ${u.totalPerRoundQtyBase.toLocaleString()} ${unitLabel}/ຮອບ · ຕ້ອງການ/ມື້ ${Math.ceil(u.dailyTargetBase).toLocaleString()} ${unitLabel}`
+                            : `${u.menuCount} menus · ${u.totalPerRoundQtyBase.toLocaleString()} ${unitLabel}/round · Daily need ${Math.ceil(u.dailyTargetBase).toLocaleString()} ${unitLabel}`}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-mono-num font-bold shrink-0">
+                        {lang === 'lo'
+                          ? `ຕ້ອງຊື້ +${u.toBuyBase.toLocaleString()} ${unitLabel}`
+                          : `Buy +${u.toBuyBase.toLocaleString()} ${unitLabel}`}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -931,7 +1107,7 @@ export function InventoryView() {
                   onChange={(e) => setTransferModal({ ...transferModal, fromBranchId: e.target.value })}
                   className="w-full h-9 px-2 rounded-lg border border-[#E5DFD3] text-xs bg-white"
                 >
-                  {branches.map((b) => (
+                  {accessibleBranches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {lang === 'lo' ? b.nameLo : b.name} ({(transferModal.ingredient.branchStocks[b.id] || 0).toLocaleString()})
                     </option>
@@ -945,7 +1121,7 @@ export function InventoryView() {
                   onChange={(e) => setTransferModal({ ...transferModal, toBranchId: e.target.value })}
                   className="w-full h-9 px-2 rounded-lg border border-[#E5DFD3] text-xs bg-white"
                 >
-                  {branches.map((b) => (
+                  {accessibleBranches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {lang === 'lo' ? b.nameLo : b.name}
                     </option>

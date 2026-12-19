@@ -39,6 +39,8 @@ export function CustomerDisplayView({
     lang,
     setLang,
     branches,
+    accessibleBranches,
+    isSingleBranchRestricted,
     settings,
     displayBranchId,
     effectiveBranchId,
@@ -49,11 +51,14 @@ export function CustomerDisplayView({
     closeDetachedWindow,
   } = useCafe();
 
+  const visibleBranches = accessStatus === 'ready' ? accessibleBranches : branches;
+
   const resolvedAutoBranch = useMemo(() => {
+    if (isSingleBranchRestricted && effectiveBranchId) return effectiveBranchId;
     if (displayBranchId) return displayBranchId;
     if (effectiveBranchId) return effectiveBranchId;
-    return branches[0]?.id || 'branch_vte';
-  }, [branches, displayBranchId, effectiveBranchId]);
+    return visibleBranches[0]?.id || 'branch_vte';
+  }, [displayBranchId, effectiveBranchId, isSingleBranchRestricted, visibleBranches]);
 
   const [manualBranchSelected, setManualBranchSelected] = useState(false);
   const [branchId, setBranchId] = useState<string>(resolvedAutoBranch);
@@ -241,7 +246,7 @@ export function CustomerDisplayView({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {branches.length > 1 && (
+          {visibleBranches.length > 1 && !isSingleBranchRestricted && (
             <select
               value={branchId}
               onChange={(e) => {
@@ -250,7 +255,7 @@ export function CustomerDisplayView({
               }}
               className="h-9 px-2.5 rounded-lg bg-white/15 border border-white/25 text-white text-xs font-semibold focus:outline-none [&>option]:text-[#1A241E]"
             >
-              {branches.map((b) => (
+              {visibleBranches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {lang === 'lo' ? b.nameLo : b.name}
                 </option>

@@ -51,6 +51,7 @@ export function MembersView() {
     selectedBranchId,
     effectiveBranchId,
     branches,
+    accessibleBranches,
     customers,
     orders,
     settings,
@@ -788,9 +789,10 @@ export function MembersView() {
                 <select
                   value={editingMember.branchId}
                   onChange={(e) => setEditingMember({ ...editingMember, branchId: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] bg-white"
+                  disabled={accessibleBranches.length <= 1}
+                  className="w-full h-9 px-3 rounded-lg border border-[#E5DFD3] bg-white disabled:opacity-75"
                 >
-                  {branches.map((b) => (
+                  {accessibleBranches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {lang === 'lo' ? b.nameLo : b.name}
                     </option>

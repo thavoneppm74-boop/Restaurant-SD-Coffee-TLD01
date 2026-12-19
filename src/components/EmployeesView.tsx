@@ -30,6 +30,7 @@ export function EmployeesView() {
     selectedBranchId,
     effectiveBranchId,
     branches,
+    accessibleBranches,
     employees,
     attendance,
     payroll,
@@ -763,9 +764,10 @@ export function EmployeesView() {
                 <select
                   value={editingEmp.branchId}
                   onChange={(e) => setEditingEmp({ ...editingEmp, branchId: e.target.value })}
-                  className="w-full h-9 px-2 rounded-lg border border-[#E5DFD3] text-sm bg-white"
+                  disabled={accessibleBranches.length <= 1}
+                  className="w-full h-9 px-2 rounded-lg border border-[#E5DFD3] text-sm bg-white disabled:opacity-75"
                 >
-                  {branches.map((b) => (
+                  {accessibleBranches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {lang === 'lo' ? b.nameLo : b.name}
                     </option>

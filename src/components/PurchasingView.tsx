@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
-import { CreditCard, Edit2, FileText, FolderArchive, PackageCheck, Plus, RotateCcw, Trash2, Truck } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { CreditCard, Edit2, FileText, FolderArchive, PackageCheck, Plus, RotateCcw, Sparkles, Trash2, Truck } from 'lucide-react';
 import { labelPoStatus } from '../constants/i18n';
 import { useCafe } from '../context/CafeContext';
 import type { PurchaseOrder, PurchaseOrderItem, Supplier } from '../types/cafe';
 import { formatDateDMY, formatMoney, makeId, toLocalYMD } from '../utils/cafeMath';
+import { computeConsolidatedToBuyAlerts, formatBaseUnitLabel } from '../utils/inventoryAlerts';
 import { DraggableModal } from './DraggableModal';
 import { FormattedNumberInput } from './FormattedNumberInput';
 
@@ -18,10 +19,16 @@ export function PurchasingView() {
     branches,
     suppliers,
     ingredients,
+    recipes,
+    products,
+    orders,
     purchaseOrders,
     goodsReceipts,
     accounts,
     settings,
+    purchasingAutoFillRequest,
+    setPurchasingAutoFillRequest,
+    consolidateAllSharedIngredients,
     saveSupplier,
     archiveSupplier,
     deleteSupplierPermanent,
@@ -86,6 +93,83 @@ export function PurchasingView() {
     () => goodsReceipts.filter((g) => branchFilter(g.branchId)).sort((a, b) => b.createdAtMs - a.createdAtMs),
     [goodsReceipts, selectedBranchId],
   );
+
+  const consolidatedAlerts = useMemo(
+    () =>
+      computeConsolidatedToBuyAlerts({
+        ingredients,
+        recipes,
+        products,
+        selectedBranchId,
+        branches,
+        orders,
+      }),
+    [branches, ingredients, orders, products, recipes, selectedBranchId],
+  );
+  const needsUnifyCount =
+    consolidatedAlerts.unlinkedRecipeIngredients.length + consolidatedAlerts.duplicateGroups.length;
+
+  const buildConsolidatedLowStockLines = (): PurchaseOrderItem[] =>
+    consolidatedAlerts.toBuyIngredients.map((item) => ({
+      ingredientId: item.ingredient.id,
+      ingredientName: item.ingredient.nameLo || item.ingredient.name,
+      purchaseUnit: item.ingredient.purchaseUnit,
+      conversionFactor: item.ingredient.conversionFactor,
+      orderedQty: item.recommendedOrderQtyPurchase,
+      receivedQty: 0,
+      unitPrice: Math.round(item.ingredient.wacCostPerBaseUnit * item.ingredient.conversionFactor),
+    }));
+
+  const openConsolidatedLowStockPoModal = () => {
+    const lowLines = buildConsolidatedLowStockLines();
+    setEditingPo(null);
+    setPoSupplierId(activeSuppliers[0]?.id || '');
+    setPoStatus('ordered');
+    if (lowLines.length > 0) {
+      setPoItems(lowLines);
+      setPoNote(
+        lang === 'lo'
+          ? `ສັ່ງຊື້ລວມຕາມຂັ້ນຕ່ຳ (${lowLines.length} ລາຍການ — ລວມທຸກເມນູ)`
+          : `Consolidated min-stock replenishment (${lowLines.length} shared items)`,
+      );
+    } else {
+      const firstIng = activeIngredients[0];
+      setPoItems(
+        firstIng
+          ? [
+              {
+                ingredientId: firstIng.id,
+                ingredientName: firstIng.nameLo || firstIng.name,
+                purchaseUnit: firstIng.purchaseUnit,
+                conversionFactor: firstIng.conversionFactor,
+                orderedQty: 5,
+                receivedQty: 0,
+                unitPrice: Math.round(firstIng.wacCostPerBaseUnit * firstIng.conversionFactor),
+              },
+            ]
+          : [],
+      );
+      setPoNote('');
+    }
+    setPoModalOpen(true);
+  };
+
+  const [pendingAutoFillAfterUnify, setPendingAutoFillAfterUnify] = useState(false);
+
+  useEffect(() => {
+    if (purchasingAutoFillRequest) {
+      setTab('pos');
+      openConsolidatedLowStockPoModal();
+      setPurchasingAutoFillRequest(false);
+    }
+  }, [purchasingAutoFillRequest]);
+
+  useEffect(() => {
+    if (pendingAutoFillAfterUnify && needsUnifyCount === 0) {
+      openConsolidatedLowStockPoModal();
+      setPendingAutoFillAfterUnify(false);
+    }
+  }, [pendingAutoFillAfterUnify, needsUnifyCount, consolidatedAlerts]);
 
   const openNewPoModal = () => {
     const firstIng = activeIngredients[0];
@@ -278,6 +362,31 @@ export function PurchasingView() {
               </span>
             )}
           </button>
+          {canCreate && tab !== 'suppliers' && consolidatedAlerts.totalAlertCount > 0 && (
+            <button
+              type="button"
+              onClick={async () => {
+                if (needsUnifyCount > 0) {
+                  setPendingAutoFillAfterUnify(true);
+                  const res = await consolidateAllSharedIngredients();
+                  if (res.merged === 0 && res.created === 0 && res.recipesLinked === 0) {
+                    setPendingAutoFillAfterUnify(false);
+                    openConsolidatedLowStockPoModal();
+                  }
+                } else {
+                  openConsolidatedLowStockPoModal();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs font-bold hover:bg-amber-100 shadow-xs cursor-pointer transition-colors"
+            >
+              <Sparkles className="w-4 h-4 text-amber-700" />
+              <span>
+                {lang === 'lo'
+                  ? `ສັ່ງຊື້ລວມຂອງຂາດ/ຂັ້ນຕ່ຳ (${consolidatedAlerts.totalAlertCount})`
+                  : `Auto-Fill Min-Stock (${consolidatedAlerts.totalAlertCount})`}
+              </span>
+            </button>
+          )}
           {canCreate && (
             <button
               type="button"
@@ -575,100 +684,136 @@ export function PurchasingView() {
           </div>
 
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#526056]">{lang === 'lo' ? 'ລາຍການສັ່ງຊື້' : 'PO Line Items'}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  const first = activeIngredients[0];
-                  if (!first) return;
-                  setPoItems((prev) => [
-                    ...prev,
-                    {
-                      ingredientId: first.id,
-                      ingredientName: first.nameLo || first.name,
-                      purchaseUnit: first.purchaseUnit,
-                      conversionFactor: first.conversionFactor,
-                      orderedQty: 1,
-                      receivedQty: 0,
-                      unitPrice: Math.round(first.wacCostPerBaseUnit * first.conversionFactor),
-                    },
-                  ]);
-                }}
-                className="text-xs font-semibold text-[#14532D] hover:underline cursor-pointer"
-              >
-                + {lang === 'lo' ? 'ເພີ່ມລາຍການ' : 'Add Line'}
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#526056]">{lang === 'lo' ? 'ລາຍການສັ່ງຊື້ (ລວມຕາມວັດຖຸດິບ)' : 'PO Line Items (Consolidated)'}</span>
+              <div className="flex items-center gap-3">
+                {consolidatedAlerts.toBuyIngredients.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const lowLines = buildConsolidatedLowStockLines();
+                      setPoItems((prev) => {
+                        const existingIds = new Set(prev.map((p) => p.ingredientId));
+                        const additions = lowLines.filter((l) => !existingIds.has(l.ingredientId));
+                        return additions.length > 0 ? [...prev, ...additions] : prev;
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-amber-800 hover:underline cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>
+                      {lang === 'lo'
+                        ? `ເຕີມຂອງຂາດ/ຂັ້ນຕ່ຳ (${consolidatedAlerts.toBuyIngredients.length})`
+                        : `Add Low/Min-Stock (${consolidatedAlerts.toBuyIngredients.length})`}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const first = activeIngredients[0];
+                    if (!first) return;
+                    setPoItems((prev) => [
+                      ...prev,
+                      {
+                        ingredientId: first.id,
+                        ingredientName: first.nameLo || first.name,
+                        purchaseUnit: first.purchaseUnit,
+                        conversionFactor: first.conversionFactor,
+                        orderedQty: 1,
+                        receivedQty: 0,
+                        unitPrice: Math.round(first.wacCostPerBaseUnit * first.conversionFactor),
+                      },
+                    ]);
+                  }}
+                  className="text-xs font-semibold text-[#14532D] hover:underline cursor-pointer"
+                >
+                  + {lang === 'lo' ? 'ເພີ່ມລາຍການ' : 'Add Line'}
+                </button>
+              </div>
             </div>
             {poItems.map((it, idx) => {
               const hasReceived = it.receivedQty > 0;
+              const alertItem = consolidatedAlerts.toBuyIngredients.find((x) => x.ingredient.id === it.ingredientId);
+              const unitLabel = alertItem
+                ? formatBaseUnitLabel(alertItem.ingredient.baseUnit, lang, `${alertItem.ingredient.nameLo} ${alertItem.ingredient.name}`)
+                : '';
               return (
-                <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-[#FAF7F2] p-2 rounded-lg">
-                  <select
-                    value={it.ingredientId}
-                    disabled={hasReceived}
-                    onChange={(e) => {
-                      const ing = ingredients.find((x) => x.id === e.target.value);
-                      if (!ing) return;
-                      setPoItems((prev) =>
-                        prev.map((row, i) =>
-                          i === idx
-                            ? {
-                                ...row,
-                                ingredientId: ing.id,
-                                ingredientName: ing.nameLo || ing.name,
-                                purchaseUnit: ing.purchaseUnit,
-                                conversionFactor: ing.conversionFactor,
-                                unitPrice: Math.round(ing.wacCostPerBaseUnit * ing.conversionFactor),
-                              }
-                            : row,
-                        ),
-                      );
-                    }}
-                    className="col-span-5 h-8 px-2 rounded border border-[#E5DFD3] bg-white text-xs disabled:bg-[#FAF7F2]"
-                  >
-                    {activeIngredients.map((ing) => (
-                      <option key={ing.id} value={ing.id}>
-                        {lang === 'lo' ? ing.nameLo : ing.name} ({ing.purchaseUnit})
-                      </option>
-                    ))}
-                    {!activeIngredients.some((ing) => ing.id === it.ingredientId) && (
-                      <option value={it.ingredientId}>
-                        {it.ingredientName} ({it.purchaseUnit})
-                      </option>
-                    )}
-                  </select>
-                  <div className="col-span-3">
-                    <FormattedNumberInput
-                      min={it.receivedQty || 0}
-                      value={it.orderedQty}
-                      onValueChange={(v) =>
+                <div key={idx} className="bg-[#FAF7F2] p-2 rounded-lg space-y-1">
+                  <div className="grid grid-cols-12 gap-2 items-center">
+                    <select
+                      value={it.ingredientId}
+                      disabled={hasReceived}
+                      onChange={(e) => {
+                        const ing = ingredients.find((x) => x.id === e.target.value);
+                        if (!ing) return;
                         setPoItems((prev) =>
-                          prev.map((r, i) =>
-                            i === idx ? { ...r, orderedQty: Math.max(r.receivedQty || 0, Number(v) || 0) } : r,
+                          prev.map((row, i) =>
+                            i === idx
+                              ? {
+                                  ...row,
+                                  ingredientId: ing.id,
+                                  ingredientName: ing.nameLo || ing.name,
+                                  purchaseUnit: ing.purchaseUnit,
+                                  conversionFactor: ing.conversionFactor,
+                                  unitPrice: Math.round(ing.wacCostPerBaseUnit * ing.conversionFactor),
+                                }
+                              : row,
                           ),
-                        )
-                      }
-                      className="w-full h-8 px-2 rounded border border-[#E5DFD3] bg-white text-xs font-mono-num"
-                    />
+                        );
+                      }}
+                      className="col-span-5 h-8 px-2 rounded border border-[#E5DFD3] bg-white text-xs disabled:bg-[#FAF7F2]"
+                    >
+                      {activeIngredients.map((ing) => (
+                        <option key={ing.id} value={ing.id}>
+                          {lang === 'lo' ? ing.nameLo : ing.name} ({ing.purchaseUnit})
+                        </option>
+                      ))}
+                      {!activeIngredients.some((ing) => ing.id === it.ingredientId) && (
+                        <option value={it.ingredientId}>
+                          {it.ingredientName} ({it.purchaseUnit})
+                        </option>
+                      )}
+                    </select>
+                    <div className="col-span-3">
+                      <FormattedNumberInput
+                        min={it.receivedQty || 0}
+                        value={it.orderedQty}
+                        onValueChange={(v) =>
+                          setPoItems((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, orderedQty: Math.max(r.receivedQty || 0, Number(v) || 0) } : r,
+                            ),
+                          )
+                        }
+                        className="w-full h-8 px-2 rounded border border-[#E5DFD3] bg-white text-xs font-mono-num"
+                      />
+                    </div>
+                    <div className="col-span-3">
+                      <FormattedNumberInput
+                        value={it.unitPrice}
+                        onValueChange={(v) =>
+                          setPoItems((prev) => prev.map((r, i) => (i === idx ? { ...r, unitPrice: Number(v) || 0 } : r)))
+                        }
+                        className="w-full h-8 px-2 rounded border border-[#E5DFD3] bg-white text-xs font-mono-num"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={hasReceived || poItems.length <= 1}
+                      onClick={() => setPoItems((prev) => prev.filter((_, i) => i !== idx))}
+                      className="col-span-1 text-red-600 font-bold text-xs cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                    >
+                      ×
+                    </button>
                   </div>
-                  <div className="col-span-3">
-                    <FormattedNumberInput
-                      value={it.unitPrice}
-                      onValueChange={(v) =>
-                        setPoItems((prev) => prev.map((r, i) => (i === idx ? { ...r, unitPrice: Number(v) || 0 } : r)))
-                      }
-                      className="w-full h-8 px-2 rounded border border-[#E5DFD3] bg-white text-xs font-mono-num"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={hasReceived || poItems.length <= 1}
-                    onClick={() => setPoItems((prev) => prev.filter((_, i) => i !== idx))}
-                    className="col-span-1 text-red-600 font-bold text-xs cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
-                  >
-                    ×
-                  </button>
+                  {alertItem && (
+                    <div className="text-[10px] text-[#526056] font-mono-num px-1">
+                      {lang === 'lo'
+                        ? `ຕ້ອງຊື້ +${alertItem.toBuyBase.toLocaleString()} ${unitLabel} (ຕ້ອງການ/ມື້ ${Math.ceil(alertItem.dailyTargetBase).toLocaleString()} ${unitLabel}${alertItem.menuCount > 0 ? ` · ລວມ ${alertItem.menuCount} ເມນູ` : ''})`
+                        : `Need +${alertItem.toBuyBase.toLocaleString()} ${unitLabel} (Daily ${Math.ceil(alertItem.dailyTargetBase).toLocaleString()} ${unitLabel}${alertItem.menuCount > 0 ? ` · ${alertItem.menuCount} menus` : ''})`}
+                    </div>
+                  )}
                 </div>
               );
             })}

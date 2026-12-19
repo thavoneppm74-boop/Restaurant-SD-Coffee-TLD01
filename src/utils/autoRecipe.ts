@@ -1,6 +1,6 @@
 import type { Category, Ingredient, Product, RecipeItem } from '../types/cafe';
 
-interface StandardIngredientSpec {
+export interface StandardIngredientSpec {
   key: string;
   patterns: string[];
   nameEn: string;
@@ -10,7 +10,7 @@ interface StandardIngredientSpec {
   estimatedUnitCost: number;
 }
 
-const SPECS = {
+export const STANDARD_SPECS = {
   coffeeBeans: {
     key: 'coffee_beans',
     patterns: ['coffee', 'bean', 'espresso', 'ກາເຟ', 'ເມັດກາເຟ'],
@@ -237,6 +237,8 @@ const SPECS = {
     estimatedUnitCost: 25,
   },
 } satisfies Record<string, StandardIngredientSpec>;
+
+const SPECS = STANDARD_SPECS;
 
 export function buildAutoRecipeDraft(
   product: Product,

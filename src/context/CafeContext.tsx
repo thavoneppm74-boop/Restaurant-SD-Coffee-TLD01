@@ -31,6 +31,7 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
+  isFirestoreUnavailableError,
   isQuotaExceededError,
   onQuotaExceeded,
   OperationType,
@@ -120,11 +121,18 @@ import {
   toLocalYMD,
 } from '../utils/cafeMath';
 import { buildAutoRecipeDraft } from '../utils/autoRecipe';
+import {
+  computeConsolidatedToBuyAlerts,
+  findDuplicateIngredientGroups,
+  findMatchingActiveIngredient,
+  mergeRecipeItemsWithSharedIngredient,
+} from '../utils/inventoryAlerts';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
-import { playNewOrderSound, playOrderReadySound } from '../utils/soundAlerts';
+import { installAudioUnlockListeners, playNewOrderSound, playOnlineOrderSound, playOrderReadySound } from '../utils/soundAlerts';
 import { translateEnglishToLao, translateLaoToEnglish } from '../utils/laoTranslator';
 import {
   canUseLocalServerBridge,
+  isCloudFirebaseHost,
   isEmbeddedIframe,
   isLocalLoopbackHost,
   isPrivateLanHost,
@@ -156,7 +164,7 @@ export type AppSurface = 'staff' | 'online_store';
 
 export interface DetachedScreenEntry {
   key: ShareScreenKey;
-  mode: 'customer' | 'kds' | 'tables' | 'online_store';
+  mode: 'customer' | 'kds' | 'tables' | 'online_store' | 'bank_transfers' | 'menu_board';
   station: DisplayStationParam;
   branchId: string;
   containerEl: HTMLElement;
@@ -185,10 +193,16 @@ export interface ConfirmRequest {
 }
 
 const BOOTSTRAP_OWNER_EMAIL = 'msstoulidarestaucoffeeshop@gmail.com';
+// Temporary Open Build Mode: every signed-in Google user gets full Owner permissions while building the system.
+// Flip to false (and restore isOpenBuildMode() => false in firestore.rules) when ready to enforce strict per-role/per-branch RBAC.
+export const OPEN_ACCESS_BUILD_MODE = true;
 const OFFLINE_QUEUE_KEY = 'sabaibistro_offline_pos_queue_v1';
 const SEEDED_FLAG_KEY = 'sabaibistro_seeded_v2';
+const SOUND_MUTE_ONLINE_KEY = 'sabaibistro_mute_online_order_v1';
 const SOUND_MUTE_NEW_KEY = 'sabaibistro_mute_new_order_v1';
 const SOUND_MUTE_READY_KEY = 'sabaibistro_mute_ready_order_v1';
+const LAUNCHER_IDLE_TIMEOUT_KEY = 'sabaibistro_idle_sec_v1';
+const STAFF_SURFACE_KEY = 'sabaibistro_staff_surface_v1';
 export const CUSTOMER_DISPLAY_CHANNEL_NAME = 'tld_customer_display_v1';
 export const CUSTOMER_DISPLAY_STORAGE_PREFIX = 'tld_customer_display_state_';
 export const KDS_SYNC_CHANNEL_NAME = 'tld_kds_sync_v1';
@@ -404,7 +418,12 @@ interface CafeContextValue {
   closeScreenModal: () => void;
   detachedScreen: DetachedScreenEntry | null;
   detachedScreens: DetachedScreenEntry[];
-  launchDetachedWindow: (key: ShareScreenKey, branchId?: string) => Promise<boolean>;
+  launchDetachedWindow: (
+    key: ShareScreenKey,
+    branchId?: string,
+    options?: { skipPip?: boolean; preOpenedWin?: Window | null },
+  ) => Promise<boolean>;
+  openThreeSplitScreens: (branchId?: string) => Promise<number>;
   closeDetachedWindow: (key?: ShareScreenKey | unknown) => void;
   detectedLanOrigins: string[];
   detectedLanEntries: { url: string; name: string; isUsb: boolean }[];
@@ -413,18 +432,36 @@ interface CafeContextValue {
   localCustomerDisplays: Record<string, CustomerDisplayState>;
   activeView: ModuleKey;
   setActiveView: (v: ModuleKey) => void;
+  isLauncherOpen: boolean;
+  openLauncher: () => void;
+  closeLauncher: (targetView?: ModuleKey) => void;
+  lastActiveModule: ModuleKey | null;
+  idleTimeoutSec: number;
+  setIdleTimeoutSec: (sec: number) => void;
+  unsavedModules: Partial<Record<ModuleKey, string>>;
+  setModuleUnsaved: (mod: ModuleKey, reason: string | null) => void;
+  clearUnsavedWork: (mod?: ModuleKey) => void;
   posRequestedTableId: string | null;
   setPosRequestedTableId: (id: string | null) => void;
   openTableInPos: (tableId: string) => void;
+  inventoryFilterRequest: 'all' | 'to_buy' | null;
+  setInventoryFilterRequest: (f: 'all' | 'to_buy' | null) => void;
+  openInventoryToBuy: () => void;
+  purchasingAutoFillRequest: boolean;
+  setPurchasingAutoFillRequest: (v: boolean) => void;
+  openPurchasingAutoFill: () => void;
   selectedBranchId: string; // 'all' or branch.id
   setSelectedBranchId: (id: string) => void;
   effectiveBranchId: string; // Always resolves to a real branch ID for creating POS/orders
+  accessibleBranches: Branch[]; // Scoped to assigned branch when staff is single-branch isolated
+  isSingleBranchRestricted: boolean;
 
   firebaseUser: User | null;
   userProfile: UserProfile | null;
   accessStatus: AccessStatus;
   authError: string | null;
   signInWithGoogle: () => Promise<void>;
+  signInWithGoogleRedirect: () => Promise<void>;
   logout: () => Promise<void>;
   can: (mod: ModuleKey, action?: PermissionAction) => boolean;
   isOwner: boolean;
@@ -434,6 +471,8 @@ interface CafeContextValue {
   syncOfflineQueue: () => Promise<number>;
   quotaExceededError: boolean;
   dismissQuotaError: () => void;
+  soundMuteOnlineOrder: boolean;
+  setSoundMuteOnlineOrder: (muted: boolean) => void;
   soundMuteNewOrder: boolean;
   setSoundMuteNewOrder: (muted: boolean) => void;
   soundMuteReady: boolean;
@@ -488,6 +527,7 @@ interface CafeContextValue {
   updateUserProfileAdmin: (uid: string, patch: Partial<UserProfile>) => Promise<void>;
   deleteUserProfileAdmin: (uid: string) => Promise<void>;
   saveCategory: (cat: Category) => Promise<void>;
+  deleteCategory: (categoryId: string) => Promise<boolean>;
   saveModifierGroup: (grp: ModifierGroup) => Promise<void>;
   deleteModifierGroup: (groupId: string) => Promise<void>;
   saveProduct: (prod: Product) => Promise<void>;
@@ -497,7 +537,9 @@ interface CafeContextValue {
   saveRecipe: (rec: Recipe, options?: { silent?: boolean }) => Promise<void>;
   savePromotion: (promo: Promotion) => Promise<void>;
   deletePromotion: (promoId: string) => Promise<void>;
-  saveIngredient: (ing: Ingredient) => Promise<void>;
+  saveIngredient: (ing: Ingredient, options?: { sourceCustomId?: string; silent?: boolean }) => Promise<void>;
+  linkSharedIngredientToRecipes: (ing: Ingredient, sourceCustomId?: string) => Promise<number>;
+  consolidateAllSharedIngredients: (targetBranchId?: string) => Promise<{ merged: number; created: number; recipesLinked: number }>;
   archiveIngredient: (ingredientId: string, archived: boolean) => Promise<void>;
   deleteIngredientPermanent: (ingredientId: string) => Promise<void>;
   bulkImportIngredients: (items: Ingredient[]) => Promise<number>;
@@ -798,7 +840,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
   const [displayMode, setDisplayMode] = useState<DisplayScreenMode>(() => {
     if (typeof window !== 'undefined') {
       const d = new URLSearchParams(window.location.search).get('display');
-      if (d === 'customer' || d === 'kds' || d === 'tables') return d;
+      if (d === 'customer' || d === 'kds' || d === 'tables' || d === 'bank_transfers' || d === 'menu_board') return d;
     }
     return 'none';
   });
@@ -908,12 +950,96 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       if (params.get('display') === 'kds') return 'staff';
       if (params.get('order') === '1') return 'online_store';
       if (params.get('mode') === 'staff') return 'staff';
+      try {
+        if (window.localStorage.getItem(STAFF_SURFACE_KEY) === '1') return 'staff';
+      } catch {
+        // ignore storage errors
+      }
     }
     return 'online_store';
   });
   const [activeView, setActiveView] = useState<ModuleKey>('pos');
+  const [isLauncherOpen, setIsLauncherOpen] = useState<boolean>(true);
+  const [lastActiveModule, setLastActiveModule] = useState<ModuleKey | null>(null);
+  const [unsavedModules, setUnsavedModules] = useState<Partial<Record<ModuleKey, string>>>({});
+  const [idleTimeoutSec, setIdleTimeoutSecState] = useState<number>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const raw = window.localStorage.getItem(LAUNCHER_IDLE_TIMEOUT_KEY);
+        if (raw !== null) {
+          const parsed = Number(raw);
+          if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 180;
+  });
+
+  const setIdleTimeoutSec = useCallback((sec: number) => {
+    const safe = Math.max(0, Math.round(Number(sec) || 0));
+    setIdleTimeoutSecState(safe);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(LAUNCHER_IDLE_TIMEOUT_KEY, String(safe));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const setModuleUnsaved = useCallback((mod: ModuleKey, reason: string | null) => {
+    setUnsavedModules((prev) => {
+      const current = prev[mod] || null;
+      if (current === reason) return prev;
+      const next = { ...prev };
+      if (reason) {
+        next[mod] = reason;
+      } else {
+        delete next[mod];
+      }
+      return next;
+    });
+  }, []);
+
+  const clearUnsavedWork = useCallback((mod?: ModuleKey) => {
+    if (!mod) {
+      setUnsavedModules({});
+      return;
+    }
+    setUnsavedModules((prev) => {
+      if (!(mod in prev)) return prev;
+      const next = { ...prev };
+      delete next[mod];
+      return next;
+    });
+  }, []);
+
+  const activeViewRef = useRef<ModuleKey>(activeView);
+  useEffect(() => {
+    activeViewRef.current = activeView;
+  }, [activeView]);
+
+  const openLauncher = useCallback(() => {
+    setLastActiveModule(activeViewRef.current);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('launcher:before-open'));
+    }
+    setIsLauncherOpen(true);
+  }, []);
+
+  const closeLauncher = useCallback((targetView?: ModuleKey) => {
+    if (targetView) {
+      setActiveView(targetView);
+    }
+    setIsLauncherOpen(false);
+  }, []);
+
   const [posRequestedTableId, setPosRequestedTableId] = useState<string | null>(null);
-  const [selectedBranchId, setSelectedBranchId] = useState<string>(() => {
+  const [inventoryFilterRequest, setInventoryFilterRequest] = useState<'all' | 'to_buy' | null>(null);
+  const [purchasingAutoFillRequest, setPurchasingAutoFillRequest] = useState(false);
+  const [rawSelectedBranchId, setRawSelectedBranchId] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       const br = new URLSearchParams(window.location.search).get('branch');
       const clean = isValidFirestoreId(br, 64);
@@ -925,6 +1051,19 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
   const openTableInPos = useCallback((tableId: string) => {
     setPosRequestedTableId(tableId);
     setActiveView('pos');
+    setIsLauncherOpen(false);
+  }, []);
+
+  const openInventoryToBuy = useCallback(() => {
+    setInventoryFilterRequest('to_buy');
+    setActiveView('inventory');
+    setIsLauncherOpen(false);
+  }, []);
+
+  const openPurchasingAutoFill = useCallback(() => {
+    setPurchasingAutoFillRequest(true);
+    setActiveView('purchasing');
+    setIsLauncherOpen(false);
   }, []);
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -956,6 +1095,13 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const dismissQuotaError = useCallback(() => setQuotaExceededError(false), []);
 
+  const [soundMuteOnlineOrder, setSoundMuteOnlineOrderState] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem(SOUND_MUTE_ONLINE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [soundMuteNewOrder, setSoundMuteNewOrderState] = useState<boolean>(() => {
     try {
       return typeof window !== 'undefined' && window.localStorage.getItem(SOUND_MUTE_NEW_KEY) === '1';
@@ -970,6 +1116,15 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       return false;
     }
   });
+
+  const setSoundMuteOnlineOrder = useCallback((muted: boolean) => {
+    setSoundMuteOnlineOrderState(muted);
+    try {
+      if (typeof window !== 'undefined') window.localStorage.setItem(SOUND_MUTE_ONLINE_KEY, muted ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const setSoundMuteNewOrder = useCallback((muted: boolean) => {
     setSoundMuteNewOrderState(muted);
@@ -1071,6 +1226,10 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       setQuotaExceededError(true);
       return;
     }
+    if (isFirestoreUnavailableError(err)) {
+      console.warn(`Firestore temporarily unavailable on ${op} (${path}) — operating with offline cache.`);
+      return;
+    }
     handleFirestoreError(err, op, path);
   }, []);
 
@@ -1080,16 +1239,22 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       setQuotaExceededError(true);
       return;
     }
-    if (isFirestorePermissionDenied(err)) {
+    if (isFirestorePermissionDenied(err) || isFirestoreUnavailableError(err)) {
       console.warn(`Public storefront listener fallback (${op} ${path}):`, err);
       return;
     }
     handleFirestoreError(err, op, path);
   }, []);
 
-  // Connection test on boot
+  // Connection test on boot and when browser regains connectivity
   useEffect(() => {
     void testConnection();
+    if (typeof window === 'undefined') return;
+    const onOnline = () => {
+      void testConnection();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
   }, []);
 
   // Public Storefront Subscriptions (non-PII catalog)
@@ -1102,7 +1267,12 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         (snap) => {
           if (snap.exists()) {
             const d = snap.data();
-            const rawSounds = (d.soundAlerts || {}) as Partial<{ newOrderEnabled: boolean; readyOrderEnabled: boolean }>;
+            const rawSounds = (d.soundAlerts || {}) as Partial<{
+              onlineOrderEnabled: boolean;
+              newOrderEnabled: boolean;
+              readyOrderEnabled: boolean;
+            }>;
+            const rawVoice = (d.voiceAssistantConfig || {}) as Partial<NonNullable<BusinessSettings['voiceAssistantConfig']>>;
             setSettings({
               id: snap.id,
               businessName: normalizeBrandName(d.businessName),
@@ -1122,8 +1292,18 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
               onlineHeroImageUrl: d.onlineHeroImageUrl || '',
               managerPin: d.managerPin || '',
               soundAlerts: {
+                onlineOrderEnabled: rawSounds.onlineOrderEnabled !== false,
                 newOrderEnabled: rawSounds.newOrderEnabled !== false,
                 readyOrderEnabled: rawSounds.readyOrderEnabled !== false,
+              },
+              voiceAssistantConfig: {
+                assistantName: String(rawVoice.assistantName || 'ເຄົາເຕີ້').trim() || 'ເຄົາເຕີ້',
+                voiceGender: rawVoice.voiceGender === 'male' ? 'male' : 'female',
+                voiceName: String(rawVoice.voiceName || (rawVoice.voiceGender === 'male' ? 'Puck' : 'Kore')),
+                micDistance:
+                  rawVoice.micDistance === 'near' || rawVoice.micDistance === 'far' ? rawVoice.micDistance : 'medium',
+                liveModeEnabled: rawVoice.liveModeEnabled !== false,
+                autoSleepSeconds: Math.max(15, Math.min(180, Number(rawVoice.autoSleepSeconds ?? 35))),
               },
               updatedByUid: d.updatedByUid || 'system',
             });
@@ -1269,6 +1449,10 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       if (isQuotaExceededError(err)) {
         setQuotaExceededError(true);
+        return;
+      }
+      if (isFirestoreUnavailableError(err)) {
+        console.warn('Initial seed check skipped while Firestore is offline.');
         return;
       }
       throw err;
@@ -1720,6 +1904,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         const emailLower = (user.email || '').toLowerCase();
         const isBootstrap = emailLower === BOOTSTRAP_OWNER_EMAIL && user.emailVerified;
 
+        let fallbackProfile: UserProfile | null = null;
         if (!snap.exists()) {
           if (isBootstrap) {
             step = 'create_owner_profile';
@@ -1742,7 +1927,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             const inviteSnap = await getDoc(doc(db, 'staffInvites', inviteKey));
             if (inviteSnap.exists()) {
               const inv = inviteSnap.data();
-              if (inv.isActive) {
+              if (inv.isActive || OPEN_ACCESS_BUILD_MODE) {
                 step = 'create_staff_profile';
                 await setDoc(userRef, {
                   uid: user.uid,
@@ -1750,13 +1935,45 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
                   displayName: user.displayName || inv.displayName || user.email,
                   role: inv.role,
                   branchId: inv.branchId,
-                  isActive: inv.isActive,
-                  permissions: inv.permissions,
+                  isActive: true,
+                  permissions: inv.permissions || ROLE_DEFAULT_PERMISSIONS.owner,
                   createdAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
                 });
                 snap = await getDoc(userRef);
               }
+            }
+          }
+
+          if (!snap.exists() && OPEN_ACCESS_BUILD_MODE) {
+            step = 'create_open_build_profile';
+            const openProfileData = {
+              uid: user.uid,
+              email: user.email || `${user.uid}@staff.local`,
+              displayName: user.displayName || user.email || 'Staff Tester',
+              role: 'owner' as const,
+              branchId: 'all',
+              isActive: true,
+              permissions: ROLE_DEFAULT_PERMISSIONS.owner,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            try {
+              await setDoc(userRef, openProfileData);
+              snap = await getDoc(userRef);
+            } catch (openProfileErr) {
+              console.warn('Open build mode profile persistence skipped, using session profile:', openProfileErr);
+            }
+            if (!snap.exists()) {
+              fallbackProfile = {
+                uid: user.uid,
+                email: openProfileData.email,
+                displayName: openProfileData.displayName,
+                role: 'owner',
+                branchId: 'all',
+                isActive: true,
+                permissions: ROLE_DEFAULT_PERMISSIONS.owner,
+              };
             }
           }
         } else if (isBootstrap) {
@@ -1779,14 +1996,14 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        if (!snap.exists()) {
+        if (!snap.exists() && !fallbackProfile) {
           setUserProfile(null);
           setAccessStatus('uninvited');
           return;
         }
 
-        const data = snap.data() as UserProfile;
-        if (!data.isActive && !isBootstrap) {
+        const data = snap.exists() ? (snap.data() as UserProfile) : (fallbackProfile as UserProfile);
+        if (!data.isActive && !isBootstrap && !OPEN_ACCESS_BUILD_MODE) {
           setUserProfile(data);
           setAccessStatus('inactive');
           return;
@@ -1819,13 +2036,13 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
 
         setUserProfile(data);
         prevUserProfileJsonRef.current = JSON.stringify(data);
-        if (data.role !== 'owner' && data.branchId !== 'all') {
-          setSelectedBranchId(data.branchId);
+        if (data.role !== 'owner' && data.branchId && data.branchId !== 'all') {
+          setRawSelectedBranchId(data.branchId);
         }
 
         // Choose POS Storefront first on login whenever permitted for the role
         const firstAllowed: ModuleKey =
-          data.role === 'owner' || data.permissions?.pos?.view
+          OPEN_ACCESS_BUILD_MODE || data.role === 'owner' || data.permissions?.pos?.view
             ? 'pos'
             : data.role === 'kitchen' || data.permissions?.kds?.view
               ? 'kds'
@@ -1839,6 +2056,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
                       ? 'finance'
                       : 'dashboard';
         setActiveView(firstAllowed);
+        setIsLauncherOpen(true);
         setAccessStatus('ready');
 
         if (data.role === 'owner' || isBootstrap) {
@@ -1860,6 +2078,34 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             langRef.current === 'lo'
               ? 'ໂຄຕ້າອ່ານ/ຂຽນຂໍ້ມູນຟຣີ Firestore ປະຈຳວັນເຕັມແລ້ວ — ລໍຖ້າ Reset ຫຼື ອັບເກຣດແຜນ Blaze'
               : 'Firestore daily free-tier quota exceeded — waiting for daily reset or Blaze upgrade',
+          );
+          setAccessStatus('signed_out');
+          return;
+        }
+        if (isFirestoreUnavailableError(err)) {
+          const isBootstrap =
+            (user.email || '').toLowerCase() === BOOTSTRAP_OWNER_EMAIL && user.emailVerified;
+          if (OPEN_ACCESS_BUILD_MODE || isBootstrap) {
+            const offlineProfile: UserProfile = {
+              uid: user.uid,
+              email: user.email || `${user.uid}@staff.local`,
+              displayName: user.displayName || user.email || 'Staff Tester',
+              role: 'owner',
+              branchId: 'all',
+              isActive: true,
+              permissions: ROLE_DEFAULT_PERMISSIONS.owner,
+            };
+            setUserProfile(offlineProfile);
+            prevUserProfileJsonRef.current = JSON.stringify(offlineProfile);
+            setActiveView('pos');
+            setIsLauncherOpen(true);
+            setAccessStatus('ready');
+            return;
+          }
+          setAuthError(
+            langRef.current === 'lo'
+              ? 'ບໍ່ສາມາດເຊື່ອມຕໍ່ Cloud Firestore ໄດ້ຊົ່ວຄາວ — ກະລຸນາກວດສອບອິນເຕີເນັດແລ້ວລອງໃໝ່'
+              : 'Temporarily unable to reach Cloud Firestore — check your connection and try again',
           );
           setAccessStatus('signed_out');
           return;
@@ -1888,13 +2134,13 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         }
         const isBootstrap =
           (firebaseUser.email || '').toLowerCase() === BOOTSTRAP_OWNER_EMAIL && firebaseUser.emailVerified;
-        if (!data.isActive && !isBootstrap) {
+        if (!data.isActive && !isBootstrap && !OPEN_ACCESS_BUILD_MODE) {
           setAccessStatus('inactive');
           return;
         }
         setAccessStatus((prev) => (prev === 'loading' ? prev : 'ready'));
-        if (data.role !== 'owner' && !isBootstrap && data.branchId !== 'all') {
-          setSelectedBranchId(data.branchId);
+        if (!OPEN_ACCESS_BUILD_MODE && data.role !== 'owner' && !isBootstrap && data.branchId !== 'all') {
+          setRawSelectedBranchId(data.branchId);
         }
       },
       (err) => {
@@ -1913,7 +2159,9 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
   const userPermsKey = useMemo(() => JSON.stringify(userProfile?.permissions || {}), [userProfile?.permissions]);
 
   const isOwner = useMemo(() => {
-    if (!firebaseUser || !userUid) return false;
+    if (!firebaseUser) return false;
+    if (OPEN_ACCESS_BUILD_MODE) return true;
+    if (!userUid) return false;
     const isBootstrap =
       (firebaseUser.email || '').toLowerCase() === BOOTSTRAP_OWNER_EMAIL && firebaseUser.emailVerified;
     return isBootstrap || (userIsActive && userRole === 'owner');
@@ -1931,15 +2179,118 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     [isOwner, userIsActive, userPermsKey, userUid],
   );
 
-  const setAppSurface = useCallback(
-    (nextSurface: AppSurface) => {
-      setAppSurfaceState(nextSurface);
-      if (nextSurface === 'staff' && (isOwner || can('pos', 'view'))) {
-        setActiveView('pos');
-      }
-    },
-    [can, isOwner],
+  const isSingleBranchRestricted = useMemo(
+    () => accessStatus === 'ready' && !isOwner && Boolean(userBranchId) && userBranchId !== 'all',
+    [accessStatus, isOwner, userBranchId],
   );
+
+  const selectedBranchId = useMemo(() => {
+    if (isSingleBranchRestricted) {
+      return sanitizeBranchDocId(userBranchId) || rawSelectedBranchId;
+    }
+    return rawSelectedBranchId;
+  }, [isSingleBranchRestricted, rawSelectedBranchId, userBranchId]);
+
+  const setSelectedBranchId = useCallback(
+    (id: string) => {
+      if (isSingleBranchRestricted) {
+        const locked = sanitizeBranchDocId(userBranchId);
+        if (locked) {
+          setRawSelectedBranchId(locked);
+          return;
+        }
+      }
+      setRawSelectedBranchId(id);
+    },
+    [isSingleBranchRestricted, userBranchId],
+  );
+
+  const accessibleBranches = useMemo(() => {
+    if (!isSingleBranchRestricted) return branches;
+    const assigned = branches.filter((b) => b.id === userBranchId);
+    return assigned;
+  }, [branches, isSingleBranchRestricted, userBranchId]);
+
+  const setAppSurface = useCallback((nextSurface: AppSurface) => {
+    setAppSurfaceState(nextSurface);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(STAFF_SURFACE_KEY, nextSurface === 'staff' ? '1' : '0');
+        const url = new URL(window.location.href);
+        if (nextSurface === 'staff') {
+          url.searchParams.delete('order');
+          url.searchParams.set('mode', 'staff');
+        } else {
+          url.searchParams.delete('mode');
+        }
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch {
+      // ignore storage/history errors
+    }
+    if (nextSurface === 'staff') {
+      setIsLauncherOpen(true);
+    }
+  }, []);
+
+  // Global idle auto-return to Home Launcher Hub (respects both Launcher idle timer & Settings inactivity seconds)
+  useEffect(() => {
+    const settingsIdleSec = Math.max(0, Number(settings.posAutoHideSeconds || 0));
+    const effectiveIdleSec =
+      idleTimeoutSec > 0 && settingsIdleSec > 0
+        ? Math.min(idleTimeoutSec, settingsIdleSec)
+        : idleTimeoutSec > 0
+          ? idleTimeoutSec
+          : settingsIdleSec;
+
+    if (
+      accessStatus !== 'ready' ||
+      appSurface !== 'staff' ||
+      displayMode !== 'none' ||
+      isLauncherOpen ||
+      effectiveIdleSec <= 0
+    ) {
+      return;
+    }
+
+    let timerId: number | null = null;
+    let lastResetMs = Date.now();
+
+    const scheduleReturn = () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        openLauncher();
+      }, effectiveIdleSec * 1000);
+    };
+
+    const handleActivity = (ev: Event) => {
+      const now = Date.now();
+      if (ev.type === 'pointermove' && now - lastResetMs < 1000) return;
+      lastResetMs = now;
+      scheduleReturn();
+    };
+
+    scheduleReturn();
+    const events: (keyof WindowEventMap)[] = [
+      'pointerdown',
+      'pointermove',
+      'mousedown',
+      'keydown',
+      'touchstart',
+      'wheel',
+      'scroll',
+      'input',
+    ];
+    for (const evt of events) {
+      window.addEventListener(evt, handleActivity, { passive: true, capture: true });
+    }
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      for (const evt of events) {
+        window.removeEventListener(evt, handleActivity, { capture: true });
+      }
+    };
+  }, [accessStatus, appSurface, displayMode, idleTimeoutSec, isLauncherOpen, openLauncher, settings.posAutoHideSeconds]);
 
   // Staff Firestore Listeners (strictly gated by permissions + branchId query + primitive deps!)
   useEffect(() => {
@@ -1948,8 +2299,10 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    const isSingleBranchLocked =
+      accessStatus === 'ready' && !isOwner && Boolean(userBranchId) && userBranchId !== 'all';
     const unsubs: (() => void)[] = [];
-    const branchConstraint = !isOwner && userBranchId !== 'all' ? [where('branchId', '==', userBranchId)] : [];
+    const branchConstraint = isSingleBranchLocked ? [where('branchId', '==', userBranchId)] : [];
 
     const subBranchCol = <T extends { id: string }>(
       colName: string,
@@ -2017,20 +2370,45 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     subGlobalCol<Recipe>(
       'recipes',
       setRecipes,
-      can('recipes', 'view') || can('pos', 'create') || can('online_orders', 'edit'),
+      can('recipes', 'view') ||
+        can('recipes', 'create') ||
+        can('recipes', 'edit') ||
+        can('menu', 'view') ||
+        can('menu', 'create') ||
+        can('menu', 'edit') ||
+        can('pos', 'view') ||
+        can('pos', 'create') ||
+        can('pos', 'edit') ||
+        can('pos', 'approve') ||
+        can('online_orders', 'edit'),
       () => setRecipesReady(true),
     );
     subGlobalCol<Ingredient>(
       'ingredients',
       setIngredients,
-      can('inventory', 'view') || can('recipes', 'view') || can('pos', 'create') || can('purchasing', 'view'),
+      can('inventory', 'view') ||
+        can('inventory', 'create') ||
+        can('recipes', 'view') ||
+        can('recipes', 'create') ||
+        can('pos', 'view') ||
+        can('pos', 'create') ||
+        can('pos', 'edit') ||
+        can('pos', 'approve') ||
+        can('purchasing', 'view') ||
+        can('purchasing', 'create') ||
+        can('kds', 'view') ||
+        can('finance', 'view'),
     );
     subGlobalCol<Supplier>('suppliers', setSuppliers, can('purchasing', 'view'));
 
     subBranchCol<StockMovement>('stockMovements', setStockMovements, can('inventory', 'view'), 250);
     subBranchCol<PurchaseOrder>('purchaseOrders', setPurchaseOrders, can('purchasing', 'view'), 150);
     subBranchCol<GoodsReceipt>('goodsReceipts', setGoodsReceipts, can('purchasing', 'view'), 150);
-    subBranchCol<DiningTable>('tables', setTables, can('tables', 'view') || can('pos', 'view') || can('online_orders', 'view'));
+    subBranchCol<DiningTable>(
+      'tables',
+      setTables,
+      can('tables', 'view') || can('tables', 'create') || can('tables', 'edit') || can('pos', 'view') || can('pos', 'create') || can('pos', 'edit') || can('online_orders', 'view'),
+    );
     subBranchCol<TableReservation>(
       'tableReservations',
       setTableReservations,
@@ -2038,22 +2416,32 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       200,
       () => setResReady(true),
     );
-    subBranchCol<Order>('orders', setOrders, can('pos', 'view') || can('finance', 'view') || can('reports', 'view'), 350);
+    subBranchCol<Order>(
+      'orders',
+      setOrders,
+      can('pos', 'view') || can('pos', 'create') || can('pos', 'edit') || can('pos', 'approve') || can('finance', 'view') || can('reports', 'view') || can('tables', 'view') || can('online_orders', 'view'),
+      350,
+    );
     subBranchCol<OnlineOrder>(
       'onlineOrders',
       setOnlineOrders,
-      can('online_orders', 'view') || can('pos', 'view'),
+      can('online_orders', 'view') || can('pos', 'view') || can('pos', 'create') || can('pos', 'edit') || can('pos', 'approve'),
       200,
       () => setOnlineOrdersReady(true),
     );
     subBranchCol<KitchenTicket>(
       'kitchenTickets',
       setKitchenTickets,
-      can('kds', 'view') || can('pos', 'view'),
+      can('kds', 'view') || can('pos', 'view') || can('pos', 'create') || can('pos', 'edit') || can('pos', 'approve') || can('online_orders', 'view'),
       200,
       () => setKdsReady(true),
     );
-    subBranchCol<Payment>('payments', setPayments, can('pos', 'view') || can('finance', 'view'), 350);
+    subBranchCol<Payment>(
+      'payments',
+      setPayments,
+      can('pos', 'view') || can('pos', 'create') || can('pos', 'edit') || can('pos', 'approve') || can('finance', 'view') || can('finance', 'create'),
+      350,
+    );
     subBranchCol<Account>('accounts', setAccounts, can('finance', 'view') || can('pos', 'view') || can('purchasing', 'view'));
     subBranchCol<CashShift>('cashShifts', setCashShifts, can('finance', 'view') || can('pos', 'view'), 120);
     subBranchCol<Expense>('expenses', setExpenses, can('finance', 'view'), 250);
@@ -2158,12 +2546,12 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     }
     seenOnlineStatusRef.current = nextMap;
 
-    if (triggeredNew && !soundMuteNewOrder && settings.soundAlerts?.newOrderEnabled !== false) {
-      playNewOrderSound(lang, lang === 'lo' ? 'ມີອໍເດີອອນລາຍໃໝ່ເຂົ້າມາ' : 'New online order received');
+    if (triggeredNew && !soundMuteOnlineOrder && settings.soundAlerts?.onlineOrderEnabled !== false) {
+      playOnlineOrderSound(lang, lang === 'lo' ? 'ມີອໍເດີອອນລາຍໃໝ່ເຂົ້າມາ' : 'New online order received');
     } else if (triggeredReady && !soundMuteReady && settings.soundAlerts?.readyOrderEnabled !== false) {
       playOrderReadySound(lang, lang === 'lo' ? 'ອໍເດີອອນລາຍພ້ອມເສີບແລ້ວ' : 'Online order is ready');
     }
-  }, [accessStatus, lang, onlineOrders, onlineOrdersReady, selectedBranchId, settings.soundAlerts, soundMuteNewOrder, soundMuteReady]);
+  }, [accessStatus, lang, onlineOrders, onlineOrdersReady, selectedBranchId, settings.soundAlerts, soundMuteOnlineOrder, soundMuteReady]);
 
   const audioInitResRef = useRef(false);
   const seenResStatusRef = useRef<Record<string, string>>({});
@@ -2194,15 +2582,20 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     }
     seenResStatusRef.current = nextMap;
 
-    if (triggeredNewRes && !soundMuteNewOrder && settings.soundAlerts?.newOrderEnabled !== false) {
-      playNewOrderSound(lang, lang === 'lo' ? 'ມີການຈອງໂຕະອອນລາຍໃໝ່ເຂົ້າມາ' : 'New online table reservation received');
+    if (triggeredNewRes && !soundMuteOnlineOrder && settings.soundAlerts?.onlineOrderEnabled !== false) {
+      playOnlineOrderSound(lang, lang === 'lo' ? 'ມີການຈອງໂຕະອອນລາຍໃໝ່ເຂົ້າມາ' : 'New online table reservation received');
     }
-  }, [accessStatus, lang, resReady, selectedBranchId, settings.soundAlerts, soundMuteNewOrder, tableReservations]);
+  }, [accessStatus, lang, resReady, selectedBranchId, settings.soundAlerts, soundMuteOnlineOrder, tableReservations]);
+
+  useEffect(() => {
+    installAudioUnlockListeners();
+  }, []);
 
   const audioInitKdsRef = useRef(false);
   const seenKdsStatusRef = useRef<Record<string, string>>({});
   useEffect(() => {
-    if (accessStatus !== 'ready' || !kdsReady) {
+    const canListenKds = (accessStatus === 'ready' && kdsReady) || (accessStatus !== 'ready' && localBridgeReady);
+    if (!canListenKds) {
       audioInitKdsRef.current = false;
       seenKdsStatusRef.current = {};
       return;
@@ -2224,7 +2617,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       const inSelected = selectedBranchId === 'all' || kt.branchId === selectedBranchId;
       if (!inSelected) continue;
       if (!(kt.id in prevMap)) {
-        if (kt.status === 'pending' && kt.source === 'pos') triggeredNewKds = true;
+        if (kt.status === 'pending') triggeredNewKds = true;
       } else if (prevMap[kt.id] !== 'ready' && kt.status === 'ready') {
         triggeredReadyKds = true;
       }
@@ -2236,12 +2629,12 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     } else if (triggeredReadyKds && !soundMuteReady && settings.soundAlerts?.readyOrderEnabled !== false) {
       playOrderReadySound(lang, lang === 'lo' ? 'ເມນູແຕ່ງສຳເລັດ ພ້ອມເສີບແລ້ວ' : 'Kitchen order is ready to serve');
     }
-  }, [accessStatus, kdsReady, kitchenTickets, lang, selectedBranchId, settings.soundAlerts, soundMuteNewOrder, soundMuteReady]);
+  }, [accessStatus, kdsReady, kitchenTickets, lang, localBridgeReady, selectedBranchId, settings.soundAlerts, soundMuteNewOrder, soundMuteReady]);
 
   // Automatically generate missing recipes & sync standard WAC cost only after recipes listener has loaded
   useEffect(() => {
     if (accessStatus !== 'ready' || !auth.currentUser || !recipesReady || quotaExceededError) return;
-    if (!(isOwner || can('recipes', 'edit') || can('menu', 'edit'))) return;
+    if (!(isOwner || can('recipes', 'create') || can('recipes', 'edit') || can('menu', 'create') || can('menu', 'edit'))) return;
     if (products.length === 0 || ingredients.length === 0) return;
 
     const missing = products.filter(
@@ -2292,16 +2685,18 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
   }, [accessStatus, can, categories, ingredients, isOwner, products, quotaExceededError, recipes, recipesReady]);
 
   const effectiveBranchId = useMemo(() => {
+    const assignedSingleBranch =
+      !isOwner && userProfile && userProfile.branchId && userProfile.branchId !== 'all'
+        ? sanitizeBranchDocId(userProfile.branchId)
+        : '';
+    if (assignedSingleBranch) {
+      return assignedSingleBranch;
+    }
     if (selectedBranchId !== 'all' && branches.some((b) => b.id === selectedBranchId)) {
       return selectedBranchId;
     }
-    if (userProfile && userProfile.branchId !== 'all') {
-      if (branches.length === 0 || branches.some((b) => b.id === userProfile.branchId)) {
-        return userProfile.branchId;
-      }
-    }
     return branches[0]?.id || 'branch_vte';
-  }, [branches, selectedBranchId, userProfile]);
+  }, [branches, isOwner, selectedBranchId, userProfile]);
 
   const enterDisplayScreen = useCallback(
     (mode: DisplayScreenMode, station: DisplayStationParam = 'all', branchId?: string) => {
@@ -2340,8 +2735,10 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     setDisplayMode('none');
     setDisplayStation('all');
     setAppSurfaceState('staff');
+    setIsLauncherOpen(true);
     if (typeof window !== 'undefined') {
       try {
+        window.localStorage.setItem(STAFF_SURFACE_KEY, '1');
         const url = new URL(window.location.href);
         url.searchParams.delete('display');
         url.searchParams.delete('station');
@@ -2354,7 +2751,11 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const launchDetachedWindow = useCallback(
-    async (key: ShareScreenKey, branchId?: string): Promise<boolean> => {
+    async (
+      key: ShareScreenKey,
+      branchId?: string,
+      options?: { skipPip?: boolean; preOpenedWin?: Window | null },
+    ): Promise<boolean> => {
       const mapped =
         key === 'customer'
           ? { mode: 'online_store' as const, station: 'all' as DisplayStationParam }
@@ -2362,33 +2763,39 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       if (mapped.mode === 'none') return false;
       const cleanBr = sanitizeBranchDocId(branchId || effectiveBranchId) || effectiveBranchId;
 
-      const existing = detachedWinsRef.current.get(key);
-      if (existing?.win && !existing.win.closed) {
-        try {
-          existing.win.close();
-        } catch {
-          // ignore
+      if (!options?.preOpenedWin) {
+        const existing = detachedWinsRef.current.get(key);
+        if (existing?.win && !existing.win.closed) {
+          try {
+            existing.win.close();
+          } catch {
+            // ignore
+          }
+          detachedWinsRef.current.delete(key);
         }
-        detachedWinsRef.current.delete(key);
       }
 
       const winTitle =
         key === 'cfd'
-          ? 'Restaurant and SD Coffee TLD — Screen 2 (Customer Bill)'
-          : key === 'kds_kitchen'
-            ? 'Restaurant and SD Coffee TLD — Screen 3 (Kitchen KDS)'
-            : key === 'kds_bar'
-              ? 'Restaurant and SD Coffee TLD — Screen 4 (Bar & Dessert)'
-              : key === 'tables_tv'
-                ? 'Restaurant and SD Coffee TLD — Live Tables TV'
-                : 'Restaurant and SD Coffee TLD — Customer Online Ordering';
+          ? 'Restaurant and SD Coffee TLD — ຈໍບິນລູກຄ້າ (Customer Bill)'
+          : key === 'bank_transfers'
+            ? 'Restaurant and SD Coffee TLD — ຈໍເງິນໂອນເຂົ້າທະນາຄານ (Bank Transfers)'
+            : key === 'menu_board'
+              ? 'Restaurant and SD Coffee TLD — ຈໍເມນູອາຫານ (Menu Board)'
+              : key === 'kds_kitchen'
+                ? 'Restaurant and SD Coffee TLD — Screen 3 (Kitchen KDS)'
+                : key === 'kds_bar'
+                  ? 'Restaurant and SD Coffee TLD — Screen 4 (Bar & Dessert)'
+                  : key === 'tables_tv'
+                    ? 'Restaurant and SD Coffee TLD — Live Tables TV'
+                    : 'Restaurant and SD Coffee TLD — Customer Online Ordering';
 
-      let targetWin: Window | null = null;
+      let targetWin: Window | null = options?.preOpenedWin || null;
       let usedPip = false;
       const hasActivePip = Array.from(detachedWinsRef.current.values()).some((e) => e.usedPip && !e.win.closed);
 
       // 1) In standalone top-level browser (installed Windows App / Hosting / Published URL), use Document PiP for the first window if supported
-      if (!isEmbeddedIframe() && supportsDocumentPip() && !hasActivePip) {
+      if (!targetWin && !options?.skipPip && !isEmbeddedIframe() && supportsDocumentPip() && !hasActivePip) {
         try {
           const pipApi = (
             window as unknown as {
@@ -2555,6 +2962,63 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     [effectiveBranchId],
   );
 
+  const openThreeSplitScreens = useCallback(
+    async (branchId?: string): Promise<number> => {
+      const keys: ShareScreenKey[] = ['cfd', 'bank_transfers', 'menu_board'];
+      const cleanBr = sanitizeBranchDocId(branchId || effectiveBranchId) || effectiveBranchId;
+      // Synchronously open all 3 OS windows inside the click activation gesture so popup blockers allow all 3
+      const preOpened = keys.map((key, idx) => {
+        const existing = detachedWinsRef.current.get(key);
+        if (existing?.win && !existing.win.closed) {
+          try {
+            existing.win.close();
+          } catch {
+            // ignore
+          }
+          detachedWinsRef.current.delete(key);
+        }
+        const left = Math.max(30, Math.round((window.screenX || 0) + 40 + idx * 90));
+        const top = Math.max(30, Math.round((window.screenY || 0) + 40 + idx * 45));
+        const features = `popup=yes,width=1080,height=720,left=${left},top=${top},resizable=yes,scrollbars=yes,menubar=no,toolbar=no,location=no,status=no`;
+        return { key, win: window.open('', `tld_screen_${key}`, features) };
+      });
+
+      let openedCount = 0;
+      for (const item of preOpened) {
+        if (!item.win) continue;
+        const ok = await launchDetachedWindow(item.key, cleanBr, {
+          skipPip: true,
+          preOpenedWin: item.win,
+        });
+        if (ok) openedCount++;
+      }
+      if (openedCount === 3) {
+        showToast(
+          lang === 'lo'
+            ? 'ເປີດຈໍແຍກ 3 ຈໍສຳເລັດ: 1) ຈໍບິນລູກຄ້າ · 2) ຈໍເງິນໂອນ · 3) ຈໍເມນູ'
+            : 'Opened 3 split screens: Customer Bill, Bank Transfers, and Menu Board',
+          'success',
+        );
+      } else if (openedCount > 0) {
+        showToast(
+          lang === 'lo'
+            ? `ເປີດໄດ້ ${openedCount}/3 ຈໍ (ກະລຸນາອະນຸຍາດ Pop-ups ເພື່ອໃຫ້ເປີດຄົບທັງ 3 ຈໍ)`
+            : `Opened ${openedCount}/3 screens (allow popups to open all 3 at once)`,
+          'info',
+        );
+      } else {
+        showToast(
+          lang === 'lo'
+            ? 'ບຣາວເຊີບລັອກ Pop-up: ກະລຸນາອະນຸຍາດ Pop-ups ຫຼື ໃຊ້ປຸ່ມຈໍແຍກແຕ່ລະຈໍ'
+            : 'Browser blocked popups — allow popups or open each screen individually',
+          'error',
+        );
+      }
+      return openedCount;
+    },
+    [effectiveBranchId, lang, launchDetachedWindow, showToast],
+  );
+
   // Sync KDS tickets across same-PC windows via BroadcastChannel for instant wired display updates
   useEffect(() => {
     if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
@@ -2653,16 +3117,31 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(STAFF_SURFACE_KEY, '1');
+        }
+      } catch {
+        // ignore storage errors
+      }
     } catch (err) {
       const code = (err as { code?: string } | null)?.code || '';
       const isPopupIssue =
         code === 'auth/popup-blocked' ||
         code === 'auth/operation-not-supported-in-this-environment' ||
         code === 'auth/cancelled-popup-request';
-      // On standalone mobile/tablet browsers (NOT inside AI Studio iframe and NOT raw 192.168.x.x LAN),
-      // fallback to full-page redirect so iOS/Android QR scanner browsers can sign in smoothly.
-      if (isPopupIssue && !isEmbeddedIframe() && !isPrivateLanHost() && !isLocalLoopbackHost()) {
+      const canUseRedirectHost =
+        typeof window !== 'undefined' &&
+        !isEmbeddedIframe() &&
+        !isPrivateLanHost() &&
+        (isCloudFirebaseHost() ||
+          isLocalLoopbackHost() ||
+          window.location.hostname.startsWith('ais-pre-'));
+      if (isPopupIssue && canUseRedirectHost) {
         try {
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem(STAFF_SURFACE_KEY, '1');
+          }
           await signInWithRedirect(auth, googleProvider);
           return;
         } catch (redirErr) {
@@ -2686,9 +3165,34 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [lang]);
 
+  const signInWithGoogleRedirect = useCallback(async () => {
+    setAuthError(null);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(STAFF_SURFACE_KEY, '1');
+      }
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ເຂົ້າສູ່ລະບົບ Google ບໍ່ສຳເລັດ'
+            : 'Google Sign-In failed',
+      );
+    }
+  }, [lang]);
+
   const logout = useCallback(async () => {
     await signOut(auth);
     setUserProfile(null);
+    setLastActiveModule(null);
+    setUnsavedModules({});
+    setIsLauncherOpen(true);
     setAccessStatus('signed_out');
   }, []);
 
@@ -2713,7 +3217,16 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         ),
         onlineHeroImageUrl: String(data.onlineHeroImageUrl ?? settings.onlineHeroImageUrl ?? '').trim().slice(0, 150000),
         managerPin: String(data.managerPin ?? settings.managerPin ?? '').replace(/\D/g, '').slice(0, 8),
-        soundAlerts: data.soundAlerts ?? settings.soundAlerts ?? { newOrderEnabled: true, readyOrderEnabled: true },
+        soundAlerts: data.soundAlerts ?? settings.soundAlerts ?? { onlineOrderEnabled: true, newOrderEnabled: true, readyOrderEnabled: true },
+        voiceAssistantConfig: data.voiceAssistantConfig ??
+          settings.voiceAssistantConfig ?? {
+            assistantName: 'ເຄົາເຕີ້',
+            voiceGender: 'female',
+            voiceName: 'Kore',
+            micDistance: 'medium',
+            liveModeEnabled: true,
+            autoSleepSeconds: 35,
+          },
         updatedByUid: auth.currentUser.uid,
         updatedAt: serverTimestamp(),
       };
@@ -2725,7 +3238,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         } else {
           await setDoc(ref, { ...stripUndefined(merged), createdAt: serverTimestamp() });
         }
-        await logAudit('all', 'UPDATE_SETTINGS', 'businessSettings', 'main', `Updated settings / PIN / sound alerts`);
+        await logAudit('all', 'UPDATE_SETTINGS', 'businessSettings', 'main', `Updated settings / PIN / sound / voice`);
         showToast(lang === 'lo' ? 'ບັນທຶກການຕັ້ງຄ່າສຳເລັດ' : 'Business settings saved', 'success');
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, 'businessSettings/main');
@@ -2762,7 +3275,20 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
           isActive: Boolean(branch.isActive ?? true),
           updatedAt: serverTimestamp(),
         });
+        const canManageAllBranches = isOwner || (can('settings', 'edit') && userProfile?.branchId === 'all');
+        const canEditTargetBranch =
+          canManageAllBranches || (can('settings', 'edit') && userProfile?.branchId === branch.id);
+
         if (snap.exists()) {
+          if (!canEditTargetBranch) {
+            showToast(
+              lang === 'lo'
+                ? 'ບັນຊີຂອງທ່ານບໍ່ມີສິດແກ້ໄຂຂໍ້ມູນສາຂານີ້'
+                : 'You do not have permission to edit this branch',
+              'error',
+            );
+            return;
+          }
           const existingData = snap.data();
           if (!existingData?.createdAt) {
             await updateDoc(ref, { ...payload, createdAt: serverTimestamp() });
@@ -2770,6 +3296,15 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             await updateDoc(ref, payload);
           }
         } else {
+          if (!canManageAllBranches) {
+            showToast(
+              lang === 'lo'
+                ? 'ສະເພາະເຈົ້າຂອງຮ້ານ ຫຼື ຜູ້ຈັດການທຸກສາຂາເທົ່ານັ້ນທີ່ສາມາດເພີ່ມສາຂາໃໝ່ໄດ້'
+                : 'Only the owner or all-branch managers can create new branches',
+              'error',
+            );
+            return;
+          }
           await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
           // Auto-create a default Cash Drawer account for newly created branches so POS payments work right away
           const defaultAccId = sanitizeDocId(`acc_cash_${branch.id}`).slice(0, 64);
@@ -2795,7 +3330,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(err, OperationType.WRITE, `branches/${branch.id}`);
       }
     },
-    [lang, logAudit, settings.baseCurrency, showToast],
+    [can, isOwner, lang, logAudit, settings.baseCurrency, showToast, userProfile?.branchId],
   );
 
   const saveStaffInvite = useCallback(
@@ -2805,12 +3340,15 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       const key = emailToInviteKey(cleanEmail);
       const fallbackSingleBranch =
         (userBranchId && userBranchId !== 'all' ? userBranchId : branches[0]?.id) || 'branch_vte';
+      const isMultiBranchAdmin = isOwner || userBranchId === 'all';
       const effectiveBranch =
         invite.role === 'owner'
           ? 'all'
-          : !isOwner && invite.branchId === 'all'
+          : !isMultiBranchAdmin
             ? fallbackSingleBranch
-            : invite.branchId || fallbackSingleBranch;
+            : !isOwner && invite.branchId === 'all'
+              ? fallbackSingleBranch
+              : invite.branchId || fallbackSingleBranch;
       const effectivePermissions =
         invite.role === 'owner' ? ROLE_DEFAULT_PERMISSIONS.owner : invite.permissions;
       try {
@@ -2946,6 +3484,29 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     [lang, showToast],
   );
 
+  const deleteCategory = useCallback(
+    async (categoryId: string): Promise<boolean> => {
+      if (!auth.currentUser) return false;
+      const inUse = products.some((p) => !p.isArchived && p.categoryId === categoryId);
+      if (inUse) {
+        showToast(
+          lang === 'lo' ? 'ບໍ່ສາມາດລົບໝວດໝູ່ທີ່ຍັງມີເມນູນຳໃຊ້ຢູ່' : 'Cannot delete a category that still has active menu items',
+          'error',
+        );
+        return false;
+      }
+      try {
+        await deleteDoc(doc(db, 'categories', categoryId));
+        showToast(lang === 'lo' ? 'ລົບໝວດໝູ່ສຳເລັດ' : 'Category deleted', 'success');
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `categories/${categoryId}`);
+        return false;
+      }
+    },
+    [lang, products, showToast],
+  );
+
   const saveModifierGroup = useCallback(
     async (grp: ModifierGroup) => {
       try {
@@ -3025,22 +3586,25 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
 
         const rawNameEn = String(prod.name || '').trim();
         const rawNameLo = String(prod.nameLo || '').trim();
-        const payload = stripUndefined({
-          sku: prod.sku,
-          name: rawNameEn || translateLaoToEnglish(rawNameLo, products),
-          nameLo: rawNameLo || translateEnglishToLao(rawNameEn, products),
-          description: prod.description || '',
-          categoryId: prod.categoryId,
-          station: prod.station,
-          price: Number(prod.price),
-          cost: resolvedCost,
-          imageUrl: prod.imageUrl || '',
-          modifierGroupIds: prod.modifierGroupIds || [],
-          branchOverrides: prod.branchOverrides || {},
-          showOnline: prod.showOnline,
-          isActive: prod.isActive,
+        const sanitizedOverrides = stripNestedUndefined(prod.branchOverrides || {}) as Product['branchOverrides'];
+        const payload = {
+          ...stripUndefined({
+            sku: prod.sku,
+            name: rawNameEn || translateLaoToEnglish(rawNameLo, products),
+            nameLo: rawNameLo || translateEnglishToLao(rawNameEn, products),
+            description: prod.description || '',
+            categoryId: prod.categoryId,
+            station: prod.station,
+            price: Number(prod.price),
+            cost: resolvedCost,
+            imageUrl: prod.imageUrl || '',
+            modifierGroupIds: prod.modifierGroupIds || [],
+            branchOverrides: sanitizedOverrides,
+            showOnline: prod.showOnline,
+            isActive: prod.isActive,
+          }),
           updatedAt: serverTimestamp(),
-        });
+        };
         if (snap.exists()) await updateDoc(ref, payload);
         else await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
 
@@ -3201,14 +3765,16 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       try {
         const ref = doc(db, 'recipes', rec.id);
         const snap = await getDoc(ref);
-        const payload = stripUndefined({
-          productId: rec.productId,
-          items: rec.items,
-          sizeVariants: rec.sizeVariants || undefined,
-          totalCost: Number(rec.totalCost),
-          note: rec.note || '',
+        const payload = {
+          ...stripUndefined({
+            productId: rec.productId,
+            items: stripNestedUndefined(rec.items),
+            sizeVariants: rec.sizeVariants ? stripNestedUndefined(rec.sizeVariants) : undefined,
+            totalCost: Number(rec.totalCost),
+            note: rec.note || '',
+          }),
           updatedAt: serverTimestamp(),
-        });
+        };
         if (snap.exists()) await updateDoc(ref, payload);
         else await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
 
@@ -3275,36 +3841,386 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
   );
 
   // Inventory
+  const linkSharedIngredientToRecipes = useCallback(
+    async (ing: Ingredient, sourceCustomId?: string): Promise<number> => {
+      if (!auth.currentUser || recipes.length === 0) return 0;
+      const ingMap = new Map(ingredients.map((i) => [i.id, i]));
+      ingMap.set(ing.id, ing);
+
+      const updates: {
+        recId: string;
+        productId: string;
+        items: RecipeItem[];
+        sizeVariants?: Recipe['sizeVariants'];
+        totalCost: number;
+      }[] = [];
+
+      const calcCost = (rows: RecipeItem[]) =>
+        Math.round(
+          rows.reduce((sum, item) => {
+            const matched = ingMap.get(item.ingredientId) || findMatchingActiveIngredient(item, Array.from(ingMap.values()));
+            const unitCost = matched?.wacCostPerBaseUnit ?? item.estimatedUnitCost ?? 0;
+            return sum + item.qtyBase * unitCost;
+          }, 0) * 100,
+        ) / 100;
+
+      for (const rec of recipes) {
+        const regRes = mergeRecipeItemsWithSharedIngredient(rec.items || [], ing, sourceCustomId);
+        const smallRes = rec.sizeVariants?.small
+          ? mergeRecipeItemsWithSharedIngredient(rec.sizeVariants.small, ing, sourceCustomId)
+          : null;
+        const largeRes = rec.sizeVariants?.large
+          ? mergeRecipeItemsWithSharedIngredient(rec.sizeVariants.large, ing, sourceCustomId)
+          : null;
+
+        if (regRes.changed || smallRes?.changed || largeRes?.changed) {
+          const nextVariants: Recipe['sizeVariants'] | undefined =
+            smallRes || largeRes
+              ? {
+                  ...(smallRes ? { small: smallRes.nextItems } : {}),
+                  ...(largeRes ? { large: largeRes.nextItems } : {}),
+                }
+              : rec.sizeVariants;
+          updates.push({
+            recId: rec.id,
+            productId: rec.productId,
+            items: regRes.nextItems,
+            sizeVariants: nextVariants,
+            totalCost: calcCost(regRes.nextItems),
+          });
+        }
+      }
+
+      if (updates.length === 0) return 0;
+
+      try {
+        for (let i = 0; i < updates.length; i += 100) {
+          const slice = updates.slice(i, i + 100);
+          const batch = writeBatch(db);
+          for (const upd of slice) {
+            batch.update(
+              doc(db, 'recipes', upd.recId),
+              stripUndefined({
+                items: stripNestedUndefined(upd.items),
+                sizeVariants: upd.sizeVariants ? stripNestedUndefined(upd.sizeVariants) : undefined,
+                totalCost: upd.totalCost,
+                updatedAt: serverTimestamp(),
+              }),
+            );
+            batch.update(doc(db, 'products', upd.productId), {
+              cost: upd.totalCost,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+        return updates.length;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `recipes/link_${ing.id}`);
+        return 0;
+      }
+    },
+    [ingredients, recipes],
+  );
+
+  const consolidateAllSharedIngredients = useCallback(
+    async (targetBranchId?: string): Promise<{ merged: number; created: number; recipesLinked: number }> => {
+      if (!auth.currentUser) return { merged: 0, created: 0, recipesLinked: 0 };
+      const branchKey = targetBranchId || (selectedBranchId === 'all' ? branches[0]?.id || 'branch_vte' : selectedBranchId);
+      const alerts = computeConsolidatedToBuyAlerts({
+        ingredients,
+        recipes,
+        products,
+        selectedBranchId,
+        branches,
+      });
+
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      const activeIngsCopy: Ingredient[] = ingredients.filter((i) => !i.isArchived).map((i) => ({ ...i, branchStocks: { ...(i.branchStocks || {}) }, batches: [...(i.batches || [])] }));
+      const dupRemap = new Map<string, Ingredient>();
+      let mergedCount = 0;
+      let createdCount = 0;
+
+      // 1. Merge existing duplicate active ingredients into one primary doc
+      for (const grp of alerts.duplicateGroups) {
+        const primary = activeIngsCopy.find((x) => x.id === grp.primary.id);
+        if (!primary) continue;
+        let nextMin = primary.minStock || 0;
+        for (const dup of grp.duplicates) {
+          for (const [bId, qty] of Object.entries(dup.branchStocks || {})) {
+            primary.branchStocks[bId] = Math.round(((primary.branchStocks[bId] || 0) + (Number(qty) || 0)) * 100) / 100;
+          }
+          nextMin = Math.max(nextMin, Number(dup.minStock) || 0);
+          if (dup.batches?.length) primary.batches.push(...dup.batches);
+          dupRemap.set(dup.id, primary);
+          mergedCount++;
+          ops.push((b) =>
+            b.update(doc(db, 'ingredients', dup.id), {
+              isArchived: true,
+              archivedAtMs: Date.now(),
+              updatedAt: serverTimestamp(),
+            }),
+          );
+        }
+        primary.minStock = nextMin;
+        const totalStock = Object.values(primary.branchStocks).reduce((s, n) => s + (Number(n) || 0), 0);
+        const kStatus: Ingredient['kitchenStatus'] =
+          totalStock <= 0 ? 'out' : nextMin > 0 && totalStock <= nextMin ? 'low' : 'ok';
+        primary.kitchenStatus = kStatus;
+        ops.push((b) =>
+          b.update(doc(db, 'ingredients', primary.id), {
+            branchStocks: primary.branchStocks,
+            minStock: primary.minStock,
+            batches: primary.batches,
+            kitchenStatus: kStatus,
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      // Remove archived duplicates from working array
+      const dupIds = new Set(dupRemap.keys());
+      const workingIngs = activeIngsCopy.filter((i) => !dupIds.has(i.id));
+
+      // 2. Create single shared Ingredient docs for each consolidated unlinked recipe ingredient
+      const newlyCreatedPairs: Array<{ ing: Ingredient; sourceKey: string }> = [];
+      for (const unlinked of alerts.unlinkedRecipeIngredients) {
+        const already = findMatchingActiveIngredient(unlinked.sampleItem, workingIngs);
+        if (already) {
+          newlyCreatedPairs.push({ ing: already, sourceKey: unlinked.sampleItem.ingredientId });
+          continue;
+        }
+        const newId = makeId('ing');
+        const minBase = unlinked.baseUnit === 'piece' ? 20 : 500;
+        const newIng: Ingredient = {
+          id: newId,
+          sku: `ING-${newId.slice(-5).toUpperCase()}`,
+          name: unlinked.displayNameEn,
+          nameLo: unlinked.displayNameLo,
+          category: unlinked.baseUnit === 'piece' ? 'Kitchen' : 'General',
+          baseUnit: unlinked.baseUnit,
+          purchaseUnit: unlinked.baseUnit === 'ml' ? 'L' : unlinked.baseUnit === 'g' ? 'kg' : 'piece',
+          conversionFactor: unlinked.baseUnit === 'piece' ? 1 : 1000,
+          minStock: minBase,
+          wacCostPerBaseUnit: unlinked.sampleItem.estimatedUnitCost || 0,
+          branchStocks: { [branchKey]: 0 },
+          batches: [],
+          kitchenStatus: 'out',
+        };
+        workingIngs.push(newIng);
+        newlyCreatedPairs.push({ ing: newIng, sourceKey: unlinked.sampleItem.ingredientId });
+        createdCount++;
+        ops.push((b) =>
+          b.set(
+            doc(db, 'ingredients', newId),
+            stripUndefined({
+              sku: newIng.sku,
+              name: newIng.name,
+              nameLo: newIng.nameLo,
+              category: newIng.category,
+              baseUnit: newIng.baseUnit,
+              purchaseUnit: newIng.purchaseUnit,
+              conversionFactor: newIng.conversionFactor,
+              minStock: newIng.minStock,
+              wacCostPerBaseUnit: newIng.wacCostPerBaseUnit,
+              branchStocks: newIng.branchStocks,
+              batches: [],
+              kitchenStatus: 'out',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+          ),
+        );
+      }
+
+      // 3. Re-link all recipes cleanly to the canonical single Ingredient IDs
+      const workingMap = new Map(workingIngs.map((i) => [i.id, i]));
+      const calcCost = (rows: RecipeItem[]) =>
+        Math.round(
+          rows.reduce((sum, item) => {
+            const matched = workingMap.get(item.ingredientId) || findMatchingActiveIngredient(item, workingIngs);
+            const unitCost = matched?.wacCostPerBaseUnit ?? item.estimatedUnitCost ?? 0;
+            return sum + item.qtyBase * unitCost;
+          }, 0) * 100,
+        ) / 100;
+
+      let recipesLinked = 0;
+      const linkTargets = [
+        ...workingIngs.map((ing) => ({ ing, sourceKey: undefined as string | undefined })),
+        ...newlyCreatedPairs,
+      ];
+
+      for (const rec of recipes) {
+        let nextItems = [...(rec.items || [])];
+        let nextSmall = rec.sizeVariants?.small ? [...rec.sizeVariants.small] : undefined;
+        let nextLarge = rec.sizeVariants?.large ? [...rec.sizeVariants.large] : undefined;
+        let recChanged = false;
+
+        // Remap archived duplicate IDs first
+        const remapList = (list: RecipeItem[]) => {
+          let listChanged = false;
+          const mapped = list.map((it) => {
+            const target = dupRemap.get(it.ingredientId);
+            if (!target) return it;
+            listChanged = true;
+            return {
+              ...it,
+              ingredientId: target.id,
+              ingredientName: target.name || target.nameLo,
+              isCustom: false,
+              estimatedUnitCost: undefined,
+            };
+          });
+          if (!listChanged) return { list, changed: false };
+          const deduped: RecipeItem[] = [];
+          for (const row of mapped) {
+            const existing = deduped.find((d) => d.ingredientId === row.ingredientId);
+            if (existing) existing.qtyBase = Math.round((existing.qtyBase + row.qtyBase) * 100) / 100;
+            else deduped.push({ ...row });
+          }
+          return { list: deduped, changed: true };
+        };
+
+        const r1 = remapList(nextItems);
+        if (r1.changed) { nextItems = r1.list; recChanged = true; }
+        if (nextSmall) {
+          const rs = remapList(nextSmall);
+          if (rs.changed) { nextSmall = rs.list; recChanged = true; }
+        }
+        if (nextLarge) {
+          const rl = remapList(nextLarge);
+          if (rl.changed) { nextLarge = rl.list; recChanged = true; }
+        }
+
+        // Link unlinked/matching items
+        for (const t of linkTargets) {
+          const m1 = mergeRecipeItemsWithSharedIngredient(nextItems, t.ing, t.sourceKey);
+          if (m1.changed) { nextItems = m1.nextItems; recChanged = true; }
+          if (nextSmall) {
+            const ms = mergeRecipeItemsWithSharedIngredient(nextSmall, t.ing, t.sourceKey);
+            if (ms.changed) { nextSmall = ms.nextItems; recChanged = true; }
+          }
+          if (nextLarge) {
+            const ml = mergeRecipeItemsWithSharedIngredient(nextLarge, t.ing, t.sourceKey);
+            if (ml.changed) { nextLarge = ml.nextItems; recChanged = true; }
+          }
+        }
+
+        if (recChanged) {
+          recipesLinked++;
+          const totalCost = calcCost(nextItems);
+          const nextVariants: Recipe['sizeVariants'] | undefined =
+            nextSmall || nextLarge
+              ? {
+                  ...(nextSmall ? { small: nextSmall } : {}),
+                  ...(nextLarge ? { large: nextLarge } : {}),
+                }
+              : rec.sizeVariants;
+          ops.push((b) =>
+            b.update(
+              doc(db, 'recipes', rec.id),
+              stripUndefined({
+                items: stripNestedUndefined(nextItems),
+                sizeVariants: nextVariants ? stripNestedUndefined(nextVariants) : undefined,
+                totalCost,
+                updatedAt: serverTimestamp(),
+              }),
+            ),
+          );
+          ops.push((b) =>
+            b.update(doc(db, 'products', rec.productId), {
+              cost: totalCost,
+              updatedAt: serverTimestamp(),
+            }),
+          );
+        }
+      }
+
+      if (ops.length === 0) {
+        showToast(lang === 'lo' ? 'ວັດຖຸດິບທຸກລາຍການຖືກຮວມເປັນອັນດຽວກັນແລ້ວ' : 'All shared ingredients are already unified', 'info');
+        return { merged: 0, created: 0, recipesLinked: 0 };
+      }
+
+      try {
+        for (let i = 0; i < ops.length; i += 200) {
+          const slice = ops.slice(i, i + 200);
+          const batch = writeBatch(db);
+          for (const fn of slice) fn(batch);
+          await batch.commit();
+        }
+        showToast(
+          lang === 'lo'
+            ? `ຮວມວັດຖຸດິບສຳເລັດ: ຮວມລາຍການຊ້ຳ ${mergedCount}, ເພີ່ມເຂົ້າສາງ ${createdCount}, ເຊື່ອມສູດ ${recipesLinked} ເມນູ`
+            : `Unified ingredients: ${mergedCount} merged, ${createdCount} added to stock, ${recipesLinked} recipes linked`,
+          'success',
+        );
+        return { merged: mergedCount, created: createdCount, recipesLinked };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'ingredients/consolidate');
+        return { merged: 0, created: 0, recipesLinked: 0 };
+      }
+    },
+    [branches, ingredients, lang, products, recipes, selectedBranchId, showToast],
+  );
+
   const saveIngredient = useCallback(
-    async (ing: Ingredient) => {
+    async (ing: Ingredient, options?: { sourceCustomId?: string; silent?: boolean }) => {
       try {
         const ref = doc(db, 'ingredients', ing.id);
         const snap = await getDoc(ref);
         const rawEn = String(ing.name || '').trim();
         const rawLo = String(ing.nameLo || '').trim();
+        const resolvedEn = rawEn || translateLaoToEnglish(rawLo, ingredients);
+        const resolvedLo = rawLo || translateEnglishToLao(rawEn, ingredients);
+        const totalStock = Object.values(ing.branchStocks || {}).reduce((s, n) => s + (Number(n) || 0), 0);
+        const minThreshold = Number(ing.minStock) || 0;
+        const autoStatus: Ingredient['kitchenStatus'] =
+          ing.kitchenStatus ||
+          (totalStock <= 0 ? 'out' : minThreshold > 0 && totalStock <= minThreshold ? 'low' : 'ok');
+
         const payload = stripUndefined({
           sku: ing.sku,
-          name: rawEn || translateLaoToEnglish(rawLo, ingredients),
-          nameLo: rawLo || translateEnglishToLao(rawEn, ingredients),
+          name: resolvedEn,
+          nameLo: resolvedLo,
           category: ing.category || 'General',
           baseUnit: ing.baseUnit,
           purchaseUnit: ing.purchaseUnit,
           conversionFactor: Number(ing.conversionFactor),
-          minStock: Number(ing.minStock),
+          minStock: minThreshold,
           wacCostPerBaseUnit: Number(ing.wacCostPerBaseUnit),
           branchStocks: ing.branchStocks,
           batches: ing.batches,
-          kitchenStatus: ing.kitchenStatus || 'ok',
+          kitchenStatus: autoStatus,
           updatedAt: serverTimestamp(),
         });
         if (snap.exists()) await updateDoc(ref, payload);
         else await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
-        showToast(lang === 'lo' ? 'ບັນທຶກວັດຖຸດິບສຳເລັດ' : 'Ingredient saved', 'success');
+
+        const normalizedIng: Ingredient = {
+          ...ing,
+          name: resolvedEn,
+          nameLo: resolvedLo,
+          kitchenStatus: autoStatus,
+        };
+        const linkedCount = await linkSharedIngredientToRecipes(normalizedIng, options?.sourceCustomId);
+
+        if (!options?.silent) {
+          showToast(
+            linkedCount > 0
+              ? lang === 'lo'
+                ? `ບັນທຶກວັດຖຸດິບ ແລະ ເຊື່ອມຕໍ່ສູດຮ່ວມກັນ ${linkedCount} ເມນູສຳເລັດ`
+                : `Ingredient saved & linked to ${linkedCount} shared recipe(s)`
+              : lang === 'lo'
+                ? 'ບັນທຶກວັດຖຸດິບສຳເລັດ'
+                : 'Ingredient saved',
+            'success',
+          );
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `ingredients/${ing.id}`);
       }
     },
-    [lang, showToast],
+    [ingredients, lang, linkSharedIngredientToRecipes, showToast],
   );
 
   const archiveIngredient = useCallback(
@@ -3502,11 +4418,15 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       }
 
       try {
+        const minThreshold = Number(ing.minStock) || 0;
+        const nextKitchenStatus: Ingredient['kitchenStatus'] =
+          nextStock <= 0 ? 'out' : minThreshold > 0 && nextStock <= minThreshold ? 'low' : 'ok';
         const batch = writeBatch(db);
         batch.update(doc(db, 'ingredients', ing.id), {
           branchStocks: { ...ing.branchStocks, [params.branchId]: nextStock },
           wacCostPerBaseUnit: nextWac,
           batches: nextBatches,
+          kitchenStatus: nextKitchenStatus,
           updatedAt: serverTimestamp(),
         });
         batch.set(doc(db, 'stockMovements', makeId('mov')), {
@@ -3525,11 +4445,19 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         if (params.type === 'count_adjust' || params.type === 'spoilage') {
           await logAudit(params.branchId, `STOCK_${params.type.toUpperCase()}`, 'ingredients', ing.id, `Delta ${signedQty} ${ing.baseUnit} (${params.note || ''})`);
         }
+        if (signedQty < 0 && (nextStock <= 0 || (minThreshold > 0 && nextStock <= minThreshold))) {
+          showToast(
+            lang === 'lo'
+              ? `⚠️ ແຈ້ງເຕືອນຂັ້ນຕ່ຳ: ${ing.nameLo || ing.name} ${nextStock <= 0 ? 'ໝົດແລ້ວ' : 'ຮອດຂັ້ນຕ່ຳ'} (ເຫຼືອ ${nextStock.toLocaleString()} / ຂັ້ນຕ່ຳ ${minThreshold.toLocaleString()} ${ing.baseUnit})`
+              : `⚠️ Min Stock Alert: ${ing.name} ${nextStock <= 0 ? 'OUT OF STOCK' : 'at minimum'} (${nextStock.toLocaleString()} / min ${minThreshold.toLocaleString()} ${ing.baseUnit})`,
+            'info',
+          );
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `ingredients/${ing.id}`);
       }
     },
-    [ingredients, logAudit],
+    [ingredients, lang, logAudit, showToast],
   );
 
   const transferBranchStock = useCallback(
@@ -3542,15 +4470,20 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
       const toStock = ing.branchStocks[params.toBranchId] || 0;
       const qty = Math.min(fromStock, Math.max(0, params.qtyBase));
       if (qty <= 0) return;
+      const nextFrom = fromStock - qty;
+      const minThreshold = Number(ing.minStock) || 0;
+      const nextKitchenStatus: Ingredient['kitchenStatus'] =
+        nextFrom <= 0 ? 'out' : minThreshold > 0 && nextFrom <= minThreshold ? 'low' : ing.kitchenStatus || 'ok';
 
       try {
         const batch = writeBatch(db);
         batch.update(doc(db, 'ingredients', ing.id), {
           branchStocks: {
             ...ing.branchStocks,
-            [params.fromBranchId]: fromStock - qty,
+            [params.fromBranchId]: nextFrom,
             [params.toBranchId]: toStock + qty,
           },
+          kitchenStatus: nextKitchenStatus,
           updatedAt: serverTimestamp(),
         });
         const refId = makeId('trf');
@@ -3809,10 +4742,15 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             expiryDate: rec.expiryDate || undefined,
             receivedAt: new Date().toISOString().slice(0, 10),
           });
+          const nextQty = prevQty + addedBase;
+          const minThreshold = Number(ing.minStock) || 0;
+          const nextKitchenStatus: Ingredient['kitchenStatus'] =
+            nextQty <= 0 ? 'out' : minThreshold > 0 && nextQty <= minThreshold ? 'low' : 'ok';
           batch.update(doc(db, 'ingredients', ing.id), {
-            branchStocks: { ...ing.branchStocks, [po.branchId]: prevQty + addedBase },
+            branchStocks: { ...ing.branchStocks, [po.branchId]: nextQty },
             wacCostPerBaseUnit: nextWac,
             batches: nextBatches,
+            kitchenStatus: nextKitchenStatus,
             updatedAt: serverTimestamp(),
           });
           batch.set(doc(db, 'stockMovements', makeId('mov')), {
@@ -4039,32 +4977,39 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
   const deductRecipeStockForOrder = useCallback(
     async (order: Order) => {
       if (!auth.currentUser) return;
-      const neededByIngredient: Record<string, number> = {};
+      const neededByIngredient: Record<string, { ing: Ingredient; qty: number }> = {};
       for (const item of order.items) {
         if (item.voided) continue;
         const recipe = recipes.find((r) => r.productId === item.productId);
         if (!recipe) continue;
         const { items: rItems, mult } = resolveOrderLineRecipeItems(item, recipe);
         for (const rItem of rItems) {
+          const matchedIng = findMatchingActiveIngredient(rItem, ingredients);
+          if (!matchedIng) continue;
           const usedQty = Math.round(rItem.qtyBase * mult * item.qty * 100) / 100;
-          neededByIngredient[rItem.ingredientId] = (neededByIngredient[rItem.ingredientId] || 0) + usedQty;
+          if (usedQty <= 0) continue;
+          const prevEntry = neededByIngredient[matchedIng.id];
+          neededByIngredient[matchedIng.id] = {
+            ing: matchedIng,
+            qty: Math.round(((prevEntry?.qty || 0) + usedQty) * 100) / 100,
+          };
         }
       }
 
-      const entries = Object.entries(neededByIngredient);
+      const entries = Object.values(neededByIngredient);
       if (entries.length === 0) return;
 
       const batch = writeBatch(db);
       let hasWrites = false;
-      for (const [ingId, qty] of entries) {
-        const ing = ingredients.find((i) => i.id === ingId);
-        if (!ing || qty <= 0) continue;
+      const lowStockAlerts: string[] = [];
+      for (const { ing, qty } of entries) {
         const prev = Number(ing.branchStocks?.[order.branchId] || 0);
-        const nextStock = Math.max(0, prev - qty);
+        const nextStock = Math.max(0, Math.round((prev - qty) * 100) / 100);
         const nextBatches = deductBatchesFEFO(ing.batches || [], qty);
         const safeUnitCost = Math.max(0, Number(ing.wacCostPerBaseUnit) || 0);
+        const minThreshold = Number(ing.minStock) || 0;
         const nextKitchenStatus: Ingredient['kitchenStatus'] =
-          nextStock <= 0 ? 'out' : nextStock <= (ing.minStock || 0) ? 'low' : ing.kitchenStatus || 'ok';
+          nextStock <= 0 ? 'out' : minThreshold > 0 && nextStock <= minThreshold ? 'low' : 'ok';
         batch.update(doc(db, 'ingredients', ing.id), {
           branchStocks: { ...(ing.branchStocks || {}), [order.branchId]: nextStock },
           batches: nextBatches,
@@ -4083,39 +5028,55 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
           createdByUid: auth.currentUser.uid,
           createdAt: serverTimestamp(),
         });
+        if (nextStock <= 0 || (minThreshold > 0 && nextStock <= minThreshold)) {
+          lowStockAlerts.push(`${ing.nameLo || ing.name} (${nextStock}/${minThreshold} ${ing.baseUnit})`);
+        }
         hasWrites = true;
       }
       if (hasWrites) {
         await batch.commit();
+        if (lowStockAlerts.length > 0) {
+          showToast(
+            lang === 'lo'
+              ? `🔔 ແຈ້ງເຕືອນສາງຮອດຂັ້ນຕ່ຳ: ${lowStockAlerts.slice(0, 3).join(', ')}${lowStockAlerts.length > 3 ? ` +${lowStockAlerts.length - 3}` : ''}`
+              : `🔔 Low/Min Stock Alert: ${lowStockAlerts.slice(0, 3).join(', ')}${lowStockAlerts.length > 3 ? ` +${lowStockAlerts.length - 3}` : ''}`,
+            'info',
+          );
+        }
       }
     },
-    [ingredients, recipes, resolveOrderLineRecipeItems],
+    [ingredients, lang, recipes, resolveOrderLineRecipeItems, showToast],
   );
 
   // Restore inventory when a completed order is voided by Manager PIN
   const restoreRecipeStockForOrder = useCallback(
     async (order: Order) => {
       if (!auth.currentUser) return;
-      const restoreByIngredient: Record<string, number> = {};
+      const restoreByIngredient: Record<string, { ing: Ingredient; qty: number }> = {};
       for (const item of order.items) {
         if (item.voided) continue;
         const recipe = recipes.find((r) => r.productId === item.productId);
         if (!recipe) continue;
         const { items: rItems, mult } = resolveOrderLineRecipeItems(item, recipe);
         for (const rItem of rItems) {
+          const matchedIng = findMatchingActiveIngredient(rItem, ingredients);
+          if (!matchedIng) continue;
           const usedQty = Math.round(rItem.qtyBase * mult * item.qty * 100) / 100;
-          restoreByIngredient[rItem.ingredientId] = (restoreByIngredient[rItem.ingredientId] || 0) + usedQty;
+          if (usedQty <= 0) continue;
+          const prevEntry = restoreByIngredient[matchedIng.id];
+          restoreByIngredient[matchedIng.id] = {
+            ing: matchedIng,
+            qty: Math.round(((prevEntry?.qty || 0) + usedQty) * 100) / 100,
+          };
         }
       }
 
-      const entries = Object.entries(restoreByIngredient);
+      const entries = Object.values(restoreByIngredient);
       if (entries.length === 0) return;
 
       const batch = writeBatch(db);
       let hasWrites = false;
-      for (const [ingId, qty] of entries) {
-        const ing = ingredients.find((i) => i.id === ingId);
-        if (!ing || qty <= 0) continue;
+      for (const { ing, qty } of entries) {
         const prev = Number(ing.branchStocks?.[order.branchId] || 0);
         const nextStock = prev + qty;
         const safeUnitCost = Math.max(0, Number(ing.wacCostPerBaseUnit) || 0);
@@ -4128,8 +5089,9 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             receivedAt: toLocalYMD(),
           },
         ];
+        const minThreshold = Number(ing.minStock) || 0;
         const nextKitchenStatus: Ingredient['kitchenStatus'] =
-          nextStock <= 0 ? 'out' : nextStock <= (ing.minStock || 0) ? 'low' : 'ok';
+          nextStock <= 0 ? 'out' : minThreshold > 0 && nextStock <= minThreshold ? 'low' : 'ok';
         batch.update(doc(db, 'ingredients', ing.id), {
           branchStocks: { ...(ing.branchStocks || {}), [order.branchId]: nextStock },
           batches: nextBatches,
@@ -4200,11 +5162,18 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
             : '';
         resolvedCreatedByUid = validExistingCreatedBy || auth.currentUser.uid;
 
+        const assignedSingleBranch =
+          !isOwner && userBranchId && userBranchId !== 'all' ? sanitizeBranchDocId(userBranchId) : '';
         const cleanOrderBranch = sanitizeBranchDocId(order.branchId);
         const activeBranchMatch = cleanOrderBranch && branches.some((b) => b.id === cleanOrderBranch) ? cleanOrderBranch : '';
-        let fallbackBranchId = activeBranchMatch || sanitizeBranchDocId(branches[0]?.id) || cleanOrderBranch || 'branch_vte';
+        let fallbackBranchId =
+          assignedSingleBranch ||
+          activeBranchMatch ||
+          sanitizeBranchDocId(branches[0]?.id) ||
+          cleanOrderBranch ||
+          'branch_vte';
 
-        if (!existingData && !branches.some((b) => b.id === fallbackBranchId)) {
+        if (!existingData && !assignedSingleBranch && !branches.some((b) => b.id === fallbackBranchId)) {
           try {
             const branchSnap = await getDocs(query(collection(db, 'branches'), limit(1)));
             if (!branchSnap.empty) {
@@ -4235,7 +5204,9 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         // Normalize existing branchId (converting legacy 'all' to an active branch ID) so full overwrites always pass branch validation
         const validExistingBranch =
           existingData ? sanitizeBranchDocId(existingData.branchId) : '';
-        resolvedBranchId = existingData ? (validExistingBranch || fallbackBranchId) : fallbackBranchId;
+        resolvedBranchId = existingData
+          ? (validExistingBranch || fallbackBranchId)
+          : (assignedSingleBranch || fallbackBranchId);
 
         const rawRates =
           order.exchangeRatesSnapshot && typeof order.exchangeRatesSnapshot === 'object' && !Array.isArray(order.exchangeRatesSnapshot)
@@ -4485,7 +5456,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
         createdByUid: resolvedCreatedByUid,
       };
     },
-    [branches, isOnline, isOwner, lang, settings.exchangeRates, showToast, syncPublicTableMirror, tableReservations, tables],
+    [branches, isOnline, isOwner, lang, settings.exchangeRates, showToast, syncPublicTableMirror, tableReservations, tables, userBranchId],
   );
 
   const ensureOrderDocValid = useCallback(
@@ -4619,7 +5590,17 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
           setAccounts((prev) => (prev.some((a) => a.id === hydrated.id) ? prev : [...prev, hydrated]));
           return hydrated;
         }
-        if (!(isOwner || can('pos', 'create') || can('pos', 'approve') || can('finance', 'edit'))) {
+        if (
+          !(
+            isOwner ||
+            can('pos', 'create') ||
+            can('pos', 'edit') ||
+            can('pos', 'approve') ||
+            can('online_orders', 'edit') ||
+            can('finance', 'create') ||
+            can('finance', 'edit')
+          )
+        ) {
           return null;
         }
         const defaultId = `acc_cash_${safeBranch}`.slice(0, 64);
@@ -9418,6 +10399,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     detachedScreen,
     detachedScreens,
     launchDetachedWindow,
+    openThreeSplitScreens,
     closeDetachedWindow,
     detectedLanOrigins,
     detectedLanEntries,
@@ -9426,18 +10408,36 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     localCustomerDisplays,
     activeView,
     setActiveView,
+    isLauncherOpen,
+    openLauncher,
+    closeLauncher,
+    lastActiveModule,
+    idleTimeoutSec,
+    setIdleTimeoutSec,
+    unsavedModules,
+    setModuleUnsaved,
+    clearUnsavedWork,
     posRequestedTableId,
     setPosRequestedTableId,
     openTableInPos,
+    inventoryFilterRequest,
+    setInventoryFilterRequest,
+    openInventoryToBuy,
+    purchasingAutoFillRequest,
+    setPurchasingAutoFillRequest,
+    openPurchasingAutoFill,
     selectedBranchId,
     setSelectedBranchId,
     effectiveBranchId,
+    accessibleBranches,
+    isSingleBranchRestricted,
 
     firebaseUser,
     userProfile,
     accessStatus,
     authError,
     signInWithGoogle,
+    signInWithGoogleRedirect,
     logout,
     can,
     isOwner,
@@ -9447,6 +10447,8 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     syncOfflineQueue,
     quotaExceededError,
     dismissQuotaError,
+    soundMuteOnlineOrder,
+    setSoundMuteOnlineOrder,
     soundMuteNewOrder,
     setSoundMuteNewOrder,
     soundMuteReady,
@@ -9500,6 +10502,7 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     updateUserProfileAdmin,
     deleteUserProfileAdmin,
     saveCategory,
+    deleteCategory,
     saveModifierGroup,
     deleteModifierGroup,
     saveProduct,
@@ -9510,6 +10513,8 @@ export function CafeProvider({ children }: { children: React.ReactNode }) {
     savePromotion,
     deletePromotion,
     saveIngredient,
+    linkSharedIngredientToRecipes,
+    consolidateAllSharedIngredients,
     archiveIngredient,
     deleteIngredientPermanent,
     bulkImportIngredients,

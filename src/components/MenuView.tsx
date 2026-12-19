@@ -31,7 +31,7 @@ export function MenuView() {
     can,
     isOwner,
     confirm,
-    branches,
+    accessibleBranches,
     categories,
     modifierGroups,
     products,
@@ -1140,13 +1140,13 @@ export function MenuView() {
             </div>
 
             {/* Branch Price Overrides */}
-            {branches.length > 0 && (
+            {accessibleBranches.length > 0 && (
               <div className="border-t border-[#E5DFD3] pt-3">
                 <div className="text-xs font-semibold text-[#526056] mb-2">
                   {lang === 'lo' ? 'ກຳນົດລາຄາ/ສະຖານະແຍກຕາມສາຂາ (ຖ້າຕ່າງຈາກລາຄາກາງ)' : 'Branch-Specific Price / Availability Overrides'}
                 </div>
                 <div className="space-y-2">
-                  {branches.map((b) => {
+                  {accessibleBranches.map((b) => {
                     const ov = editingProd.branchOverrides?.[b.id] || {};
                     return (
                       <div key={b.id} className="grid grid-cols-12 items-center gap-2 text-xs bg-[#FAF7F2] p-2 rounded-lg">
@@ -1157,10 +1157,13 @@ export function MenuView() {
                             placeholder={String(editingProd.price)}
                             onValueChange={(v) => {
                               const nextOv = { ...(editingProd.branchOverrides || {}) };
-                              nextOv[b.id] = {
-                                ...ov,
-                                price: v ? Number(v) : undefined,
-                              };
+                              const nextEntry = { ...ov };
+                              if (v) {
+                                nextEntry.price = Number(v);
+                              } else {
+                                delete nextEntry.price;
+                              }
+                              nextOv[b.id] = nextEntry;
                               setEditingProd({ ...editingProd, branchOverrides: nextOv });
                             }}
                             className="w-full h-8 px-2 rounded border border-[#E5DFD3] bg-white font-mono-num text-xs"

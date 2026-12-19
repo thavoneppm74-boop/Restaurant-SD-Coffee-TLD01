@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { ArrowLeft, Check, Copy, LogOut, ShieldAlert, ShieldCheck, Wifi } from 'lucide-react';
+import { ArrowLeft, Check, Copy, ExternalLink, LogOut, ShieldAlert, ShieldCheck, Wifi } from 'lucide-react';
 import { useCafe } from '../context/CafeContext';
-import { PERMANENT_HOSTING_URL, isPrivateLanHost } from '../utils/displayLinks';
+import { PERMANENT_HOSTING_URL, isEmbeddedIframe, isPrivateLanHost } from '../utils/displayLinks';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -11,6 +11,7 @@ export function AuthGate() {
     firebaseUser,
     authError,
     signInWithGoogle,
+    signInWithGoogleRedirect,
     logout,
     setAppSurface,
     displayMode,
@@ -26,7 +27,7 @@ export function AuthGate() {
 
   if (accessStatus === 'loading') {
     return (
-      <div className="min-h-screen bg-[#FAF7F2] flex items-center justify-center p-6">
+      <div className="min-h-screen bg-gradient-to-br from-[#F5EBDC] via-[#FAF7F2] to-[#E4F2E8] flex items-center justify-center p-6">
         <div className="bg-white border border-[#E5DFD3] rounded-2xl p-8 max-w-sm w-full text-center shadow-sm">
           <div className="w-10 h-10 rounded-full border-2 border-[#14532D] border-t-transparent animate-spin mx-auto mb-4" />
           <p className="text-sm font-semibold text-[#1A241E]">
@@ -42,7 +43,7 @@ export function AuthGate() {
 
   if (accessStatus === 'uninvited' || accessStatus === 'inactive') {
     return (
-      <div className="min-h-screen bg-[#FAF7F2] flex items-center justify-center p-6">
+      <div className="min-h-screen bg-gradient-to-br from-[#F5EBDC] via-[#FAF7F2] to-[#E4F2E8] flex items-center justify-center p-6">
         <div className="bg-white border border-[#E5DFD3] rounded-2xl p-8 max-w-md w-full shadow-sm">
           <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center mb-4">
             <ShieldAlert className="w-6 h-6" />
@@ -119,6 +120,23 @@ export function AuthGate() {
 
   const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
   const isLanHost = isPrivateLanHost();
+  const inIframe = isEmbeddedIframe();
+  const isPopupBlockedErr = Boolean(
+    authError && (authError.includes('popup-blocked') || authError.includes('cancelled-popup-request')),
+  );
+  const currentStaffUrl =
+    typeof window !== 'undefined'
+      ? (() => {
+          try {
+            const u = new URL(window.location.href);
+            u.searchParams.delete('order');
+            u.searchParams.set('mode', 'staff');
+            return u.toString();
+          } catch {
+            return window.location.href;
+          }
+        })()
+      : `${PERMANENT_HOSTING_URL}/?mode=staff`;
   const isKdsDisplay = displayMode === 'kds';
   const isLanDisplayWaiting = isLanHost && displayMode !== 'none';
   const cloudFallbackUrl =
@@ -139,7 +157,7 @@ export function AuthGate() {
           : 'Kitchen & Bar Display (KDS)';
 
   return (
-    <div className="min-h-screen bg-[#FAF7F2] flex items-center justify-center p-6">
+    <div className="min-h-screen bg-gradient-to-br from-[#F5EBDC] via-[#FAF7F2] to-[#E4F2E8] flex items-center justify-center p-6">
       <div className="max-w-md w-full bg-white border border-[#E5DFD3] rounded-2xl p-6 sm:p-8 shadow-sm">
         <div className="flex items-center justify-between gap-3 mb-5">
           <div className="flex items-center gap-3">
@@ -338,24 +356,82 @@ export function AuthGate() {
               </div>
             )}
             {!authError.includes('unauthorized-domain') && typeof window !== 'undefined' && (
-              <div className="pt-1.5 border-t border-red-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-red-900">
-                <span>
-                  {lang === 'lo'
-                    ? 'ຖ້າເປີດຈາກກ້ອງສະແກນ QR ແລ້ວ Google ບໍ່ເດັ່ງ, ກະລຸນາກັອບລິ້ງໄປເປີດໃນ Safari / Chrome:'
-                    : 'If your QR scanner in-app browser blocks Google login, open this link in Safari or Chrome:'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(window.location.href);
-                    setCopiedHost(true);
-                    setTimeout(() => setCopiedHost(false), 2000);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-red-200 text-[10.5px] font-bold text-[#14532D] hover:bg-emerald-50 cursor-pointer shrink-0"
-                >
-                  {copiedHost ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                  {copiedHost ? (lang === 'lo' ? 'ກັອບລິ້ງແລ້ວ' : 'Copied URL') : lang === 'lo' ? 'ກັອບລິ້ງໜ້ານີ້' : 'Copy Link'}
-                </button>
+              <div className="pt-2 border-t border-red-200/80 space-y-2 text-[11px] text-red-900 leading-relaxed">
+                {isPopupBlockedErr ? (
+                  <>
+                    <div className="font-bold text-red-950">
+                      {lang === 'lo'
+                        ? 'Browser ປິດກັ້ນໜ້າຕ່າງ Popup ເຂົ້າສູ່ລະບົບ Google:'
+                        : 'Browser blocked the Google sign-in popup window:'}
+                    </div>
+                    <div>
+                      {lang === 'lo'
+                        ? '• ວິທີທີ 1 (Chrome / Edge / Safari): ກົດໄອຄອນ Pop-up blocked ຢູ່ແຈຂວາເທິງຂອງແຖບທີ່ຢູ່ Browser → ເລືອກ "Always allow pop-ups" ແລ້ວກົດເຂົ້າສູ່ລະບົບອີກຄັ້ງ.'
+                        : '• Option 1: Click the Pop-up blocked icon in your browser address bar → Always allow pop-ups, then click Sign in with Google again.'}
+                    </div>
+                    <div>
+                      {lang === 'lo'
+                        ? inIframe
+                          ? '• ວິທີທີ 2: ເປີດແອັບອອກໄປໜ້າ Tab ໃໝ່ເພື່ອບໍ່ໃຫ້ຕິດຂໍ້ຈຳກັດຂອງ iframe:'
+                          : '• ວິທີທີ 2: ໃຊ້ວິທີເຂົ້າສູ່ລະບົບແບບ Redirect (ບໍ່ຕ້ອງເປີດ Popup) ຫຼື ເປີດໃນ Safari / Chrome:'
+                        : inIframe
+                          ? '• Option 2: Open this app directly in a new browser tab outside the preview frame:'
+                          : '• Option 2: Sign in with full-page Redirect (no popup needed) or open in Safari / Chrome:'}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <a
+                        href={currentStaffUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14532D] text-white text-[11px] font-bold hover:bg-[#166534]"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>{lang === 'lo' ? 'ເປີດໃນ Tab ໃໝ່ (ແກ້ບັນຫາ Popup)' : 'Open in New Tab'}</span>
+                      </a>
+                      {!inIframe && !isLanHost && (
+                        <button
+                          type="button"
+                          onClick={() => void signInWithGoogleRedirect()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#14532D] text-[#14532D] text-[11px] font-bold hover:bg-emerald-50 cursor-pointer"
+                        >
+                          <span>{lang === 'lo' ? 'ເຂົ້າລະບົບແບບ Redirect' : 'Sign in via Redirect'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(currentStaffUrl);
+                          setCopiedHost(true);
+                          setTimeout(() => setCopiedHost(false), 2000);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-red-200 text-[11px] font-bold text-[#14532D] hover:bg-emerald-50 cursor-pointer"
+                      >
+                        {copiedHost ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        {copiedHost ? (lang === 'lo' ? 'ກັອບລິ້ງແລ້ວ' : 'Copied URL') : lang === 'lo' ? 'ກັອບລິ້ງໜ້ານີ້' : 'Copy Link'}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {lang === 'lo'
+                        ? 'ຖ້າເປີດຈາກກ້ອງສະແກນ QR ແລ້ວ Google ບໍ່ເດັ່ງ, ກະລຸນາກັອບລິ້ງໄປເປີດໃນ Safari / Chrome:'
+                        : 'If your QR scanner in-app browser blocks Google login, open this link in Safari or Chrome:'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(currentStaffUrl);
+                        setCopiedHost(true);
+                        setTimeout(() => setCopiedHost(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-red-200 text-[10.5px] font-bold text-[#14532D] hover:bg-emerald-50 cursor-pointer shrink-0"
+                    >
+                      {copiedHost ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      {copiedHost ? (lang === 'lo' ? 'ກັອບລິ້ງແລ້ວ' : 'Copied URL') : lang === 'lo' ? 'ກັອບລິ້ງໜ້ານີ້' : 'Copy Link'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
